@@ -2,7 +2,8 @@
 
 import { category } from './store.js';
 import { colorOf } from './palette.js';
-import { timingLabel, deadlineState, daysLabel } from './timing.js';
+import { timingLabel, deadlineState } from './timing.js';
+import { ruleOf, describeRule } from './repeat.js';
 import { isMissed } from './plan.js';
 import { fmtDay, fmtTime, fmtRange } from './dates.js';
 import { esc } from './ui.js';
@@ -36,8 +37,7 @@ export function taskRow(task, ctx, opts = {}) {
 export function eventRow(item) {
   const cat = category(item.categoryId);
   const c = colorOf(cat);
-  const days = item.recurring ? daysLabel(item.ref.days) : '';
-  const repeat = !item.recurring ? 'One time' : days === 'Weekends' ? 'Weekends' : `Every ${days || 'day'}`;
+  const repeat = describeRule(ruleOf(item.ref), item.ref.startDate);
   return `<div class="row is-event" style="--bg:${c.bg};--fg:${c.fg}">
     <span class="ev-mark" aria-hidden="true">${icon('calendar')}</span>
     <button class="row-main" data-action="edit-event" data-id="${esc(item.id)}" data-date="${esc(item.date)}">

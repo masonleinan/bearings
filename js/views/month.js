@@ -2,7 +2,7 @@
 // (below it on a phone), and open that day's week from there.
 
 import { state, category } from '../store.js';
-import { itemsOn, dueOn } from '../plan.js';
+import { itemsOn, dueOn, comesUpLater } from '../plan.js';
 import {
   addDays, startOfWeek, fromKey, fmtTime, fmtRange, fmtLong, diffDays, todayKey,
   DAY_SHORT, MONTH_LONG, WEEK_ORDER,
@@ -16,20 +16,25 @@ import { focusDay, onToday, setFocus, tabs, monthStart, shiftMonth, landOn } fro
 const SHOWN = 3; // lines in a day before "N more"
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
-// Due dates first, so they aren't the ones hidden under "N more"; then by time.
-function linesOn(date) {
+// Tasks that come up this day. One that's also due this day shows once, as due.
+const upOn = (date, today) =>
+  state.tasks.filter((t) => t.on === date && comesUpLater(t, today) && t.deadline?.date !== date);
+
+// Due dates and repeating tasks first, so they aren't the ones hidden under "N more"; then by time.
+function linesOn(date, today) {
   const due = dueOn(state.tasks, date).sort(byUrgency).map((t) => ({ kind: 'due', title: t.title, categoryId: t.categoryId }));
-  return [...due, ...itemsOn(state, date)];
+  const up = upOn(date, today).map((t) => ({ kind: 'up', title: t.title, categoryId: t.categoryId }));
+  return [...due, ...up, ...itemsOn(state, date)];
 }
 
 function line(it) {
-  const text = it.kind === 'due' ? `Due: ${it.title}` : `${fmtTime(it.start)} ${it.title}`;
-  const cls = ['mline', it.kind === 'due' && 'is-due', it.done && 'is-done'].filter(Boolean).join(' ');
+  const text = it.kind === 'due' ? `Due: ${it.title}` : it.kind === 'up' ? `Comes up: ${it.title}` : `${fmtTime(it.start)} ${it.title}`;
+  const cls = ['mline', it.kind !== 'event' && it.kind !== 'task' && 'is-due', it.done && 'is-done'].filter(Boolean).join(' ');
   return `<span class="${cls}" style="--c:${dotOf(category(it.categoryId))}"><span>${esc(text)}</span></span>`;
 }
 
 function dayCell(date, ctx, month, selected) {
-  const items = linesOn(date);
+  const items = linesOn(date, ctx.today);
   const d = fromKey(date);
   const cls = ['mday', d.getMonth() !== month && 'is-out', date === ctx.today && 'is-today', date < ctx.today && 'is-past']
     .filter(Boolean)
@@ -45,12 +50,14 @@ function dayCell(date, ctx, month, selected) {
 function dayPanel(date, ctx) {
   const items = itemsOn(state, date);
   const due = dueOn(state.tasks, date).sort(byUrgency);
+  const up = upOn(date, ctx.today);
   const rows = items.map((it) => (it.kind === 'task' ? taskRow(it.ref, ctx, { time: fmtRange(it.start, it.end) }) : eventRow(it)));
   return `<aside class="day-panel" aria-labelledby="h-day">
     <h2 id="h-day">${date === ctx.today ? 'Today, ' : ''}${fmtLong(date)}</h2>
-    ${items.length || due.length ? '' : '<p class="hint">Nothing on this day yet.</p>'}
+    ${items.length || due.length || up.length ? '' : '<p class="hint">Nothing on this day yet.</p>'}
     ${rows.length ? `<div class="stack">${rows.join('')}</div>` : ''}
     ${due.length ? `<h3 class="panel-sub">Due this day</h3><div class="stack">${due.map((t) => taskRow(t, ctx)).join('')}</div>` : ''}
+    ${up.length ? `<h3 class="panel-sub">Comes up this day</h3><div class="stack">${up.map((t) => taskRow(t, ctx)).join('')}</div>` : ''}
     <div class="panel-actions">
       <button class="btn small" data-action="open-week" data-date="${date}">Show the week</button>
       <button class="btn small" data-action="add-event-on" data-date="${date}">${icon('plus')}Add event</button>

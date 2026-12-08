@@ -8,6 +8,7 @@
 //   timeSensitive gets interruption-level alerts
 
 import { DAY_SHORT, WEEK_ORDER, diffDays, fmtDay, fmtTime, weekday } from './dates.js';
+import { ruleOf, anchorOf, describeRule } from './repeat.js';
 
 export function daysLabel(days) {
   if (!days || days.length === 0 || days.length === 7) return '';
@@ -35,6 +36,8 @@ export function deadlineLabel(deadline, today) {
 
 export function timingLabel(task, today) {
   const parts = [];
+  const rule = ruleOf(task);
+  if (rule) parts.push(describeRule(rule, anchorOf(task)));
   const days = daysLabel(task.days);
   if (days) parts.push(days);
   if (task.window) parts.push(`${fmtTime(task.window.start)} to ${fmtTime(task.window.end)}`);

@@ -1,4 +1,4 @@
-// Year: twelve small months. A dot marks a day with something one-time on it; weekly events
+// Year: twelve small months. A dot marks a day with plans on it; daily and weekly events
 // are left out so the dots stand for what's different about a day. Pick a day or a month
 // to open it in Month.
 
@@ -41,7 +41,7 @@ export function render(ctx) {
     <header class="page-head cal-head">
       <div class="cal-title">
         <h1>${year}</h1>
-        <p class="lede">Dots mark one-time events, scheduled tasks and due dates.</p>
+        <p class="lede">Dots mark days with plans. Daily and weekly events are left out.</p>
       </div>
       ${tabs('year')}
       <div class="head-actions">

@@ -5,6 +5,8 @@ import { colorOf, NEUTRAL } from '../palette.js';
 import { taskRow, bySchedule, byUrgency } from '../rows.js';
 import { esc, onAction, focusAfterRender, rerender } from '../ui.js';
 import { icon } from '../icons.js';
+import { comesUpLater } from '../plan.js';
+import { dayWord } from '../dates.js';
 import { withUndo } from '../undo.js';
 
 let filter = 'all'; // 'all', 'none', or a category id
@@ -38,7 +40,8 @@ export function render(ctx) {
   const match = (t) =>
     filter === 'all' || (filter === 'none' ? !category(t.categoryId) : t.categoryId === filter);
   const tasks = live('tasks').filter(match);
-  const waiting = tasks.filter((t) => !t.doneAt && !t.scheduled).sort(byUrgency);
+  const later = tasks.filter((t) => comesUpLater(t, ctx.today)).sort((a, b) => a.on.localeCompare(b.on));
+  const waiting = tasks.filter((t) => !t.doneAt && !t.scheduled && !later.includes(t)).sort(byUrgency);
   const scheduled = tasks.filter((t) => !t.doneAt && t.scheduled).sort(bySchedule);
   const done = tasks.filter((t) => t.doneAt).sort((a, b) => b.doneAt - a.doneAt);
   const cat = category(filter);
@@ -66,6 +69,9 @@ export function render(ctx) {
 
     ${section('h-sched', 'Scheduled', scheduled.length, '',
       scheduled.length ? rows(scheduled, { showWhen: true }) : `<p class="empty-line">Nothing scheduled. Drag tasks onto the week to give them a time.</p>`)}
+
+    ${later.length ? section('h-later', 'Coming up', later.length, 'Repeating tasks wait here until their day comes.',
+      `<div class="stack">${later.map((t) => taskRow(t, ctx, { time: `Comes up ${dayWord(t.on, ctx.today)}` })).join('')}</div>`) : ''}
 
     ${done.length ? `<details class="block done-list">
       <summary><h2>Done <span class="count">${done.length}</span></h2></summary>

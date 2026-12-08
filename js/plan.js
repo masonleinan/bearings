@@ -3,6 +3,7 @@
 
 import { addDays, ceilTo, diffDays, weekday } from './dates.js';
 import { checkPlacement, deadlineState } from './timing.js';
+import { ruleOf, occursOn } from './repeat.js';
 
 const live = (r) => !r.deleted;
 
@@ -10,12 +11,10 @@ export function eventOccurrences(events, date) {
   const out = [];
   for (const ev of events) {
     if (!live(ev)) continue;
-    const weekly = ev.repeat === 'weekly';
-    const on = weekly
-      ? (ev.days || []).includes(weekday(date)) && diffDays(ev.startDate, date) >= 0
-      : ev.date === date;
+    const rule = ruleOf(ev);
+    const on = rule ? occursOn(rule, ev.startDate, date) : ev.date === date;
     if (!on) continue;
-    const ex = weekly ? ev.exceptions?.[date] : null;
+    const ex = rule ? ev.exceptions?.[date] : null;
     if (ex?.cancelled) continue;
     out.push({
       kind: 'event',
@@ -26,7 +25,7 @@ export function eventOccurrences(events, date) {
       categoryId: ex && 'categoryId' in ex ? ex.categoryId : ev.categoryId ?? null,
       start: ex?.start ?? ev.start,
       end: ex?.end ?? ev.end,
-      recurring: weekly,
+      recurring: !!rule,
     });
   }
   return out;
@@ -61,27 +60,44 @@ export function isMissed(task, today, nowMin) {
   return task.scheduled.start + (task.minutes || 30) <= nowMin;
 }
 
+// A repeating task's next copy waits out of sight until the day it comes up.
+export const comesUpLater = (t, today) => !!(today && t.on && t.on > today && !t.doneAt && !t.scheduled && live(t));
+
 // Unfinished tasks due on `date`.
 export const dueOn = (tasks, date) => tasks.filter((t) => live(t) && !t.doneAt && t.deadline?.date === date);
 
-// Days from `from` to `to` with something one-time on them: a one-time event, a scheduled
-// task or a due date. Weekly events are left out; they'd mark every week the same.
-// Gives each day the category of the first thing found on it.
+// Days from `from` to `to` with something particular on them: one-time, monthly and yearly
+// events, scheduled tasks, due dates, and repeating tasks coming up. Daily and weekly events
+// are left out; they'd mark every week the same. Gives each day the category of the first
+// thing found on it.
 export function oneOffDays(state, from, to) {
   const marks = new Map();
   const add = (date, categoryId) => {
     if (date && date >= from && date <= to && !marks.has(date)) marks.set(date, categoryId ?? null);
   };
-  for (const ev of state.events) if (live(ev) && ev.repeat !== 'weekly') add(ev.date, ev.categoryId);
+  const sparse = [];
+  for (const ev of state.events) {
+    if (!live(ev)) continue;
+    const rule = ruleOf(ev);
+    if (!rule) add(ev.date, ev.categoryId);
+    else if (rule.unit === 'month' || rule.unit === 'year') sparse.push([ev, rule]);
+  }
   for (const t of state.tasks) {
     if (!live(t)) continue;
     if (t.scheduled) add(t.scheduled.date, t.categoryId);
     if (t.deadline && !t.doneAt) add(t.deadline.date, t.categoryId);
+    if (t.on && !t.doneAt && !t.scheduled) add(t.on, t.categoryId);
+  }
+  for (let d = from; sparse.length && d <= to; d = addDays(d, 1)) {
+    for (const [ev, rule] of sparse) {
+      if (occursOn(rule, ev.startDate, d) && !ev.exceptions?.[d]?.cancelled) add(d, ev.categoryId);
+    }
   }
   return marks;
 }
 
-export const toBeScheduled =(tasks) => tasks.filter((t) => live(t) && !t.doneAt && !t.scheduled);
+export const toBeScheduled = (tasks, today) =>
+  tasks.filter((t) => live(t) && !t.doneAt && !t.scheduled && !comesUpLater(t, today));
 
 // Everything that takes up time on `date`, except finished tasks and the task being moved.
 export function busyOn(state, date, exceptTaskId) {
@@ -148,6 +164,22 @@ export function blockedRanges(task, date, today, nowMin) {
   if (task.window) ranges.push([0, task.window.start], [task.window.end, 1440]);
   if (task.deadline && !overdue && date === task.deadline.date) ranges.push([task.deadline.min ?? 1440, 1440]);
   return mergeRanges(ranges);
+}
+
+// What a time on `date` would share with others, leaving out the item itself (self: { kind,
+// id, fromDate }), finished tasks, and anything set to skip overlap warnings.
+export function overlapsOn(state, date, start, end, self) {
+  return itemsOn(state, date).filter((i) =>
+    !(i.kind === self.kind && i.id === self.id && (i.kind === 'task' || i.date === self.fromDate)) &&
+    !(i.kind === 'task' && i.done) && !i.ref.overlapOk && start < i.end && end > i.start);
+}
+
+export function overlapNote(list) {
+  const names = [...new Set(list.map((i) => i.title))];
+  if (!names.length) return '';
+  if (names.length === 1) return `Overlaps ${names[0]}`;
+  if (names.length === 2) return `Overlaps ${names[0]} and ${names[1]}`;
+  return `Overlaps ${names[0]} and ${names.length - 1} others`;
 }
 
 // Side-by-side lanes for overlapping items in a day column.

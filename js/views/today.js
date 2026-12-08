@@ -2,7 +2,7 @@
 // plus anything missed and the until-done tasks riding along.
 
 import { state, save, findTask, category } from '../store.js';
-import { itemsOn, isMissed, toBeScheduled, laterToday, nextDaySlot } from '../plan.js';
+import { itemsOn, isMissed, toBeScheduled, laterToday, nextDaySlot, comesUpLater } from '../plan.js';
 import { fmtLong, fmtTime, fmtRange, fmtDay, dayWord, todayKey, nowMinutes, toKey } from '../dates.js';
 import { deadlineState } from '../timing.js';
 import { taskRow, eventRow, byUrgency, bySchedule } from '../rows.js';
@@ -57,14 +57,14 @@ function summary(trail, ctx) {
 }
 
 export function render(ctx) {
-  const tasks = state.tasks.filter((t) => !t.deleted);
+  const tasks = state.tasks.filter((t) => !t.deleted && !comesUpLater(t, ctx.today));
   const missed = tasks.filter((t) => isMissed(t, ctx.today, ctx.nowMin)).sort(bySchedule);
   const trail = itemsOn(state, ctx.today).filter((i) => !(i.kind === 'task' && missed.includes(i.ref)));
   const doneToday = (t) => t.doneAt && toKey(new Date(t.doneAt)) === ctx.today;
   const also = tasks
     .filter((t) => !t.scheduled && (t.doneAt ? doneToday(t) && (t.untilDone || t.deadline) : t.untilDone || deadlineState(t, ctx.today, ctx.nowMin)))
     .sort((a, b) => Number(!!a.doneAt) - Number(!!b.doneAt) || byUrgency(a, b));
-  const waiting = toBeScheduled(tasks).filter((t) => !also.includes(t)).length;
+  const waiting = toBeScheduled(tasks, ctx.today).filter((t) => !also.includes(t)).length;
 
   // Past and in-progress stops, then "You are here", then what's ahead.
   const split = trail.findIndex((i) => i.start > ctx.nowMin);

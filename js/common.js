@@ -1,18 +1,13 @@
 // Actions used on more than one screen.
 
 import { onAction } from './ui.js';
-import { withUndo } from './undo.js';
-import { save, findTask, findEvent } from './store.js';
+import { findTask, findEvent } from './store.js';
+import { toggleDone } from './done.js';
 import { openTaskEditor, openEventEditor } from './editors.js';
 
 onAction('toggle-done', async (el) => {
   const t = findTask(el.dataset.id);
-  if (!t) return;
-  const done = !t.doneAt;
-  await withUndo(async () => {
-    await save('tasks', { ...t, doneAt: done ? Date.now() : null });
-    return done ? `Checked off: ${t.title}` : `Back on the list: ${t.title}`;
-  });
+  if (t) await toggleDone(t);
 });
 
 onAction('edit-task', (el) => {

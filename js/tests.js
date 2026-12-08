@@ -8,6 +8,7 @@ import {
   dueOn, oneOffDays,
 } from './plan.js';
 import * as cx from './crypto.js';
+import { ruleOf, occursOn, nextOn, addUnits, describeRule, nextTask, monthChoices } from './repeat.js';
 
 const results = [];
 function eq(name, actual, expected) {
@@ -114,6 +115,39 @@ const marks = oneOffDays({
 }, '2026-12-01', '2026-12-31');
 eq('one-off days leave out weekly events and finished due dates', [...marks.keys()].sort(), [MON, '2026-12-09', '2026-12-20']);
 eq('one-off day keeps its category', marks.get('2026-12-09'), 'c1');
+
+// Repeating
+const list = (rule, anchor, n) => { const out = []; let d = addDays(anchor, -1); while (out.length < n && (d = nextOn(rule, anchor, d))) out.push(d); return out; };
+eq('old weekly events still read', ruleOf({ repeat: 'weekly', days: [1, 3] }), { unit: 'week', every: 1, days: [1, 3], until: null });
+eq('one-time has no rule', ruleOf({ repeat: 'once' }), null);
+eq('every 3 days', list({ unit: 'day', every: 3 }, MON, 3), [MON, '2026-12-10', '2026-12-13']);
+eq('every other week on Mon and Thu', list({ unit: 'week', every: 2, days: [1, 4] }, MON, 4), [MON, '2026-12-10', '2026-12-21', '2026-12-24']);
+eq('weekly with no days uses the first day', list({ unit: 'week', every: 1, days: [] }, '2026-12-09', 2), ['2026-12-09', '2026-12-16']);
+eq('monthly on the 31st falls back to the last day', list({ unit: 'month', every: 1, monthBy: 'date' }, '2026-12-31', 3), ['2026-12-31', '2027-01-31', '2027-02-28']);
+eq('monthly on the 2nd Tuesday', list({ unit: 'month', every: 1, monthBy: 'nth' }, '2026-12-08', 3), ['2026-12-08', '2027-01-12', '2027-02-09']);
+eq('monthly on the last Thursday', list({ unit: 'month', every: 1, monthBy: 'last' }, '2026-12-31', 3), ['2026-12-31', '2027-01-28', '2027-02-25']);
+eq('every 3 months', list({ unit: 'month', every: 3 }, '2026-12-15', 2), ['2026-12-15', '2027-03-15']);
+eq('yearly', list({ unit: 'year', every: 1 }, '2026-12-08', 2), ['2026-12-08', '2027-12-08']);
+eq('stops after its end date', list({ unit: 'week', every: 1, days: [1], until: '2026-12-20' }, MON, 5), [MON, '2026-12-14']);
+eq('nothing before the first day', occursOn({ unit: 'day', every: 1 }, MON, '2026-12-06'), false);
+eq('add a month to Jan 31', addUnits('2027-01-31', 1, 'month'), '2027-02-28');
+eq('add a year', addUnits('2026-12-08', 1, 'year'), '2027-12-08');
+eq('month choices', monthChoices('2026-12-31').map((c) => c.label), ['On the 31st', 'On the 5th Thursday', 'On the last Thursday']);
+eq('describe weekly', describeRule({ unit: 'week', every: 1, days: [1, 3, 5] }, MON), 'Every Mon, Wed, Fri');
+eq('describe every other week', describeRule({ unit: 'week', every: 2, days: [2] }, MON), 'Every 2 weeks on Tue');
+eq('describe monthly', describeRule({ unit: 'month', every: 1, monthBy: 'date' }, '2027-01-01'), 'Every month on the 1st');
+eq('describe yearly', describeRule({ unit: 'year', every: 1 }, '2026-12-08'), 'Every year on Dec 8');
+eq('describe after done', describeRule({ unit: 'day', every: 10, after: 'done' }, MON), "10 days after it's done");
+const chore = task({ title: 'Laundry', repeat: { unit: 'week', every: 1, days: [0], after: 'schedule' }, on: '2026-12-06', repeatFrom: '2026-11-29' });
+eq('on schedule: next one is the coming Sunday', nextTask(chore, MON, MON).on, '2026-12-13');
+eq('on schedule: keeps counting from the first day', nextTask(chore, MON, MON).repeatFrom, '2026-11-29');
+eq('on schedule: early check-off brings the one after', nextTask({ ...chore, on: '2026-12-13' }, '2026-12-10', '2026-12-10').on, '2026-12-20');
+eq('late check-off skips missed ones', nextTask({ ...chore, on: '2026-11-15' }, MON, MON).on, '2026-12-13');
+const filter = task({ repeat: { unit: 'day', every: 10, after: 'done' }, on: '2026-12-01', deadline: { date: '2026-12-03', min: 600 } });
+eq('after done: counted from check-off', nextTask(filter, MON, MON).on, '2026-12-17');
+eq('due date moves with it', nextTask(filter, MON, MON).deadline, { date: '2026-12-19', min: 600 });
+eq('next copy is a new task', ['id', 'doneAt'].map((k) => nextTask({ ...filter, id: 'x', doneAt: 5 }, MON, MON)[k]), [undefined, null]);
+eq('ended repeat has no next', nextTask(task({ repeat: { unit: 'week', every: 1, days: [1], until: '2026-12-10' }, on: MON }), MON, MON), null);
 
 // Encryption
 const throws = async (fn) => {

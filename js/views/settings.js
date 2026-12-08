@@ -1,4 +1,5 @@
-// Settings: locking, the passphrase and recovery key, backups, privacy, and erasing this device.
+// Settings: overlap warnings, locking, the passphrase and recovery key, backups, privacy,
+// and erasing this device.
 
 import {
   state, lock, saveSettings, deviceUnlockOn, turnOnDeviceUnlock, turnOffDeviceUnlock,
@@ -34,13 +35,25 @@ export function render() {
   const s = state.settings;
   const name = deviceName();
   const device = deviceUnlockOn();
+  const warnOn = s.overlapWarnings !== false;
   const options = LOCK_AFTER.map((m) => `<option value="${m}" ${Number(s.lockAfter) === m ? 'selected' : ''}>${minutesLabel(m)}</option>`).join('');
 
   return `<section class="page page-settings">
     <header class="page-head">
-      <div><h1>Settings</h1><p class="lede">Locking, backups and privacy.</p></div>
+      <div><h1>Settings</h1><p class="lede">Calendar, locking, backups and privacy.</p></div>
       <div class="head-actions"><button class="btn" data-action="set-lock">${icon('lock')}Lock now</button></div>
     </header>
+
+    <section class="block">
+      <h2>Calendar</h2>
+      <ul class="set-list">
+        ${row('Overlap warnings', warnOn
+          ? 'On. While you drag or resize something, its label says when it would share a time with something else.'
+          : 'Off. Things can share a time without a warning.',
+          `<button class="btn" data-action="set-overlap">${warnOn ? 'Turn off' : 'Turn on'}</button>`)}
+      </ul>
+      <p class="hint">To skip warnings for just one event or task, open it and tick Skip overlap warnings.</p>
+    </section>
 
     <section class="block">
       <h2>Unlocking</h2>
@@ -98,6 +111,12 @@ export function render() {
 onAction('set-lock', () => {
   closeDialog();
   lock();
+});
+
+onAction('set-overlap', async () => {
+  const on = state.settings.overlapWarnings === false;
+  await saveSettings({ overlapWarnings: on });
+  toast(on ? 'Overlap warnings are on' : 'Overlap warnings are off');
 });
 
 onAction('change:set-lock-after', async (el) => {

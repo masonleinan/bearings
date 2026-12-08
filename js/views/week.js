@@ -1,10 +1,14 @@
 // Week: day columns with events and scheduled tasks. Drag a waiting task onto a time to
-// schedule it; drag a block to move it; drag a task back to the waiting list to unschedule.
+// schedule it; drag a block to move it; drag a block's top or bottom edge to change its
+// length; drag a task back to the waiting list to unschedule. While dragging, the label
+// says if the new time would overlap something.
 // A laptop shows the whole week; a phone shows three days at a time, and touch dragging
 // starts with press and hold so a quick swipe still scrolls.
 
 import { state, save, findTask, findEvent, category } from '../store.js';
-import { itemsOn, toBeScheduled, blockedRanges, layoutLanes, isMissed, eventOccurrences } from '../plan.js';
+import {
+  itemsOn, toBeScheduled, blockedRanges, layoutLanes, isMissed, eventOccurrences, overlapsOn, overlapNote,
+} from '../plan.js';
 import {
   addDays, startOfWeek, fromKey, fmtTime, fmtRange, fmtShortDate, dayWord, diffDays,
   DAY_SHORT, MONTH_SHORT, MONTH_LONG, todayKey, nowMinutes, snapTo,
@@ -17,6 +21,7 @@ import { icon } from '../icons.js';
 import { openTaskEditor, openEventEditor } from '../editors.js';
 import { withUndo } from '../undo.js';
 import { focusDay, setFocus, tabs } from './calendar.js';
+import { ruleOf } from '../repeat.js';
 
 const H = 48; // pixels per hour
 const PHONE_DAYS = 3;
@@ -52,12 +57,14 @@ function block(it, ctx) {
     .filter(Boolean)
     .join(' ');
   const label = `${it.title}, ${fmtRange(it.start, it.end)}${missed ? ', missed' : ''}${done ? ', done' : ''}`;
+  // Grab the top or bottom edge to change the length. Short blocks keep only the bottom one.
+  const edges = `${height >= 28 ? '<span class="blk-edge top" data-edge="top" aria-hidden="true"></span>' : ''}<span class="blk-edge bottom" data-edge="bottom" aria-hidden="true"></span>`;
   return `<div class="${cls}" role="button" tabindex="0" data-action="open-block"
     data-drag="${it.kind}" data-id="${esc(it.id)}" data-date="${esc(it.date)}" data-start="${esc(it.start)}" data-end="${esc(it.end)}"
     aria-label="${esc(label)}" title="${esc(label)}"
     style="--bg:${c.bg};--fg:${c.fg};top:${(it.start / 60) * H + 1}px;height:${height}px;left:calc(${it.lane * w}% + 2px);width:calc(${w}% - 4px)">
     <span class="blk-title">${isTask ? `<span class="blk-dot" aria-hidden="true"></span>` : ''}${esc(it.title)}</span>
-    <span class="blk-time">${fmtRange(it.start, it.end)}</span>
+    <span class="blk-time">${fmtRange(it.start, it.end)}</span>${edges}
   </div>`;
 }
 
@@ -95,7 +102,7 @@ export function render(ctx) {
   const start = firstShown();
   const atNow = start === (phone ? ctx.today : startOfWeek(ctx.today));
   const days = Array.from({ length: count }, (_, i) => addDays(start, i));
-  const waiting = toBeScheduled(state.tasks).sort(byUrgency);
+  const waiting = toBeScheduled(state.tasks, ctx.today).sort(byUrgency);
   const hours = Array.from({ length: 23 }, (_, i) => i + 1)
     .map((h) => `<span style="top:${h * H}px">${fmtTime(h * 60)}</span>`)
     .join('');
@@ -211,7 +218,16 @@ function placement(d, day, clientY) {
     v.ok = res.ok;
     v.reason = res.reason || '';
   }
+  if (v.ok) v.clash = clashNote(d, date, v.start, v.end);
   return v;
+}
+
+// "Overlaps Shift", unless warnings are off in Settings or for this item.
+function clashNote(d, date, start, end) {
+  if (state.settings.overlapWarnings === false) return '';
+  const ref = d.kind === 'task' ? findTask(d.id) : findEvent(d.id);
+  if (!ref || ref.overlapOk) return '';
+  return overlapNote(overlapsOn(state, date, start, end, { kind: d.kind, id: d.id, fromDate: d.fromDate }));
 }
 
 function paintShades() {
@@ -232,7 +248,7 @@ function showGhost(day, v) {
     ghost.setAttribute('aria-hidden', 'true');
   }
   if (ghost.parentNode !== day) day.appendChild(ghost);
-  ghost.className = `drop-ghost${v.ok ? '' : ' bad'}`;
+  ghost.className = `drop-ghost${v.ok ? (v.clash ? ' clash' : '') : ' bad'}`;
   ghost.style.top = `${(v.start / 60) * H}px`;
   ghost.style.height = `${((v.end - v.start) / 60) * H}px`;
   ghost.textContent = v.ok ? fmtRange(v.start, v.end) : '';
@@ -251,10 +267,11 @@ function holdDone() {
   const p = press;
   if (!p) return;
   cancelPress();
-  startDrag(p.el, p.pointerId, p.x, p.y, true);
+  if (p.edge) startResize(p.el, p.edge, p.pointerId, p.x, p.y, true);
+  else startDrag(p.el, p.pointerId, p.x, p.y, true);
   if (!drag) return;
   navigator.vibrate?.(8);
-  track(p.x, p.y);
+  follow(p.x, p.y);
 }
 
 function startDrag(el, pointerId, x, y, touch = false) {
@@ -307,14 +324,23 @@ function track(x, y) {
   // The label under the pointer says where it will land, or why it can't.
   const v = drag.target?.v;
   const note = v ? (v.ok ? `${DAY_SHORT[fromKey(v.date).getDay()]}, ${fmtRange(v.start, v.end)}` : v.reason) : drag.panel ? 'Back to To be scheduled' : '';
-  const html = `<b>${esc(drag.title)}</b>${note ? `<span class="lift-note${v && !v.ok ? ' bad' : ''}">${esc(note)}</span>` : ''}`;
+  showLift(note, v && !v.ok, v?.ok ? v.clash : '', x, y);
+  edgeScroll(x, y);
+}
+
+function showLift(note, bad, clash, x, y) {
+  const html = `<b>${esc(drag.title)}</b>${note ? `<span class="lift-note${bad ? ' bad' : ''}">${esc(note)}</span>` : ''}${
+    clash ? `<span class="lift-note clash">${esc(clash)}</span>` : ''}`;
   if (lift.innerHTML !== html) lift.innerHTML = html;
   // Beside a mouse pointer; above a finger, where the finger doesn't cover it.
   const lx = drag.touch ? Math.max(8, Math.min(x - 30, innerWidth - lift.offsetWidth - 8)) : x + 14;
   const ly = drag.touch ? y - lift.offsetHeight - 36 : y + 12;
   lift.style.transform = `translate(${lx}px, ${ly}px)`;
-  // Scroll the grid when the pointer rests just inside its top or bottom edge. Passing
-  // through on the way in (carrying a task down from the waiting list) doesn't count.
+}
+
+// Scroll the grid when the pointer rests just inside its top or bottom edge. Passing
+// through on the way in (carrying a task down from the waiting list) doesn't count.
+function edgeScroll(x, y) {
   const sc = document.getElementById('grid-scroll');
   const r = sc?.getBoundingClientRect();
   const edge = drag.touch ? 48 : 36;
@@ -332,9 +358,99 @@ function autoScroll() {
   if (!drag?.scroll) return;
   if (performance.now() - drag.edgeSince >= EDGE_WAIT_MS) {
     document.getElementById('grid-scroll').scrollTop += drag.scroll;
-    track(drag.x, drag.y);
+    follow(drag.x, drag.y);
   }
   if (drag?.scroll && !scrollLoop) scrollLoop = requestAnimationFrame(autoScroll);
+}
+
+const follow = (x, y) => (drag.mode === 'resize' ? trackResize(x, y) : track(x, y));
+
+/* ---------- Resizing ---------- */
+
+function startResize(el, edge, pointerId, x, y, touch = false) {
+  const date = el.dataset.date;
+  let d;
+  if (el.dataset.drag === 'task') {
+    const t = findTask(el.dataset.id);
+    if (!t?.scheduled) return;
+    d = { kind: 'task', id: t.id, task: t, title: t.title, categoryId: t.categoryId };
+  } else {
+    const ev = findEvent(el.dataset.id);
+    const occ = ev && eventOccurrences([ev], date)[0];
+    if (!occ) return;
+    d = { kind: 'event', id: ev.id, title: occ.title, categoryId: occ.categoryId };
+  }
+  const start = Number(el.dataset.start);
+  const end = Number(el.dataset.end);
+  Object.assign(d, { mode: 'resize', edge, date, fromDate: date, start, end, from: { start, end }, ok: true, reason: '', clash: '' });
+  Object.assign(d, { source: el, touch, pointerId, x, y });
+  drag = d;
+  try { el.setPointerCapture(pointerId); } catch { /* pointer already gone */ }
+  const c = colorOf(category(d.categoryId));
+  lift = document.createElement('div');
+  lift.className = 'lift';
+  lift.setAttribute('aria-hidden', 'true');
+  lift.style.cssText = `--bg:${c.bg};--fg:${c.fg}`;
+  document.body.appendChild(lift);
+  document.body.classList.add('is-dragging', 'is-resizing');
+  el.classList.add('resizing');
+}
+
+function trackResize(x, y) {
+  const d = drag;
+  d.x = x;
+  d.y = y;
+  const day = d.source.closest('.day');
+  if (!day) return;
+  const m = snapTo(((y - day.getBoundingClientRect().top) / H) * 60, 15);
+  if (d.edge === 'bottom') d.end = Math.max(d.start + 15, Math.min(m, 1440));
+  else d.start = Math.min(d.end - 15, Math.max(m, 0));
+  d.ok = true;
+  d.reason = '';
+  if (d.kind === 'task') {
+    const today = todayKey();
+    const nowMin = nowMinutes();
+    const t = { ...d.task, minutes: d.end - d.start };
+    const res = checkPlacement(t, d.date, d.start, {
+      today,
+      ignoreDeadline: deadlineState(d.task, today, nowMin) === 'overdue',
+      notBefore: d.start !== d.from.start ? { date: today, min: nowMin } : null,
+    });
+    d.ok = res.ok;
+    d.reason = res.reason || '';
+  }
+  d.clash = d.ok ? clashNote(d, d.date, d.start, d.end) : '';
+  // Stretch the block itself, so the change shows in place.
+  const el = d.source;
+  el.style.top = `${(d.start / 60) * H + 1}px`;
+  el.style.height = `${Math.max(((d.end - d.start) / 60) * H - 2, 16)}px`;
+  el.classList.toggle('bad', !d.ok);
+  const time = el.querySelector('.blk-time');
+  if (time) time.textContent = fmtRange(d.start, d.end);
+  showLift(d.ok ? `${fmtRange(d.start, d.end)}, ${lengthText(d.end - d.start)}` : d.reason, !d.ok, d.clash, x, y);
+  edgeScroll(x, y);
+}
+
+async function saveResize(d) {
+  const range = fmtRange(d.start, d.end);
+  if (d.kind === 'task') {
+    const t = findTask(d.id);
+    if (!t?.scheduled) return null;
+    await save('tasks', { ...t, minutes: d.end - d.start, scheduled: { ...t.scheduled, start: d.start } });
+    return `${t.title}: ${range}, ${lengthText(d.end - d.start)}`;
+  }
+  const ev = findEvent(d.id);
+  if (!ev) return null;
+  if (!ruleOf(ev)) {
+    await save('events', { ...ev, start: d.start, end: d.end });
+    return `${ev.title}: ${range}`;
+  }
+  // A repeating event: change only this day, as when moving one.
+  const occ = eventOccurrences([ev], d.date)[0];
+  if (!occ) return null;
+  const exceptions = { ...(ev.exceptions || {}), [d.date]: { title: occ.title, categoryId: occ.categoryId, start: d.start, end: d.end } };
+  await save('events', { ...ev, exceptions });
+  return `This one is now ${range}. The others stay the same.`;
 }
 
 function endDrag() {
@@ -345,7 +461,8 @@ function endDrag() {
   lift = null;
   cancelAnimationFrame(scrollLoop);
   scrollLoop = 0;
-  document.body.classList.remove('is-dragging');
+  document.body.classList.remove('is-dragging', 'is-resizing');
+  document.querySelectorAll('.resizing').forEach((s) => s.classList.remove('resizing', 'bad'));
   document.querySelectorAll('.shade').forEach((s) => s.remove());
   document.querySelectorAll('.drag-source').forEach((s) => s.classList.remove('drag-source'));
   document.querySelectorAll('.drop-ok').forEach((s) => s.classList.remove('drop-ok'));
@@ -370,12 +487,12 @@ async function dropEvent(d, v) {
   const ev = findEvent(d.id);
   if (!ev) return null;
   const when = `${dayWord(v.date, todayKey())} at ${fmtTime(v.start)}`;
-  if (ev.repeat !== 'weekly') {
+  if (!ruleOf(ev)) {
     if (ev.date === v.date && ev.start === v.start) return null;
     await save('events', { ...ev, date: v.date, start: v.start, end: v.end });
     return `Moved to ${when}`;
   }
-  // A weekly event: change only this day. Editing it can change every week.
+  // A repeating event: change only this day. Editing it can change all of them.
   const occ = eventOccurrences([ev], d.fromDate)[0];
   if (!occ || (v.date === d.fromDate && occ.start === v.start)) return null;
   const exceptions = { ...(ev.exceptions || {}) };
@@ -389,25 +506,26 @@ async function dropEvent(d, v) {
       title: occ.title, categoryId: occ.categoryId, repeat: 'once', date: v.date, start: v.start, end: v.end, from: ev.id,
     });
   }
-  return `Moved this one to ${when}. Other weeks stay the same.`;
+  return `Moved this one to ${when}. The others stay the same.`;
 }
 
 document.addEventListener('pointerdown', (e) => {
   const el = e.target.closest?.('.page-week [data-drag]');
   if (!el || e.target.closest('.check') || drag) return;
   cancelPress();
+  const edge = e.target.closest('.blk-edge')?.dataset.edge || null;
   if (e.pointerType === 'touch') {
-    press = { el, pointerId: e.pointerId, x: e.clientX, y: e.clientY, touch: true, timer: setTimeout(holdDone, HOLD_MS) };
+    press = { el, edge, pointerId: e.pointerId, x: e.clientX, y: e.clientY, touch: true, timer: setTimeout(holdDone, HOLD_MS) };
     el.classList.add('pressing');
     return;
   }
   if (e.button !== 0) return;
-  press = { el, pointerId: e.pointerId, x: e.clientX, y: e.clientY };
+  press = { el, edge, pointerId: e.pointerId, x: e.clientX, y: e.clientY };
 });
 
 document.addEventListener('pointermove', (e) => {
   if (drag) {
-    if (e.pointerId === drag.pointerId) track(e.clientX, e.clientY);
+    if (e.pointerId === drag.pointerId) follow(e.clientX, e.clientY);
     return;
   }
   if (!press || e.pointerId !== press.pointerId) return;
@@ -419,8 +537,9 @@ document.addEventListener('pointermove', (e) => {
   if (moved < START_PX) return;
   const p = press;
   press = null;
-  startDrag(p.el, p.pointerId, p.x, p.y);
-  if (drag) track(e.clientX, e.clientY);
+  if (p.edge) startResize(p.el, p.edge, p.pointerId, p.x, p.y);
+  else startDrag(p.el, p.pointerId, p.x, p.y);
+  if (drag) follow(e.clientX, e.clientY);
 });
 
 // While dragging with a finger, the page must not scroll or show the press-and-hold menu.
@@ -434,13 +553,16 @@ document.addEventListener('contextmenu', (e) => {
 document.addEventListener('pointerup', async (e) => {
   if (press && e.pointerId === press.pointerId) cancelPress();
   if (!drag || e.pointerId !== drag.pointerId) return;
-  track(e.clientX, e.clientY);
+  follow(e.clientX, e.clientY);
   const d = drag;
   endDrag();
   // The release would otherwise count as a click on whatever is underneath.
   swallowClick = true;
   setTimeout(() => { swallowClick = false; }, 0);
-  if (d.target && !d.target.v.ok) {
+  if (d.mode === 'resize') {
+    if (!d.ok) toast(`That length doesn't fit: ${lowerFirst(d.reason)}`);
+    else if (d.start !== d.from.start || d.end !== d.from.end) await withUndo(() => saveResize(d));
+  } else if (d.target && !d.target.v.ok) {
     toast(`That time doesn't fit: ${lowerFirst(d.target.v.reason)}`);
   } else if (d.target) {
     await withUndo(() => (d.kind === 'task' ? dropTask(d, d.target.v) : dropEvent(d, d.target.v)));
