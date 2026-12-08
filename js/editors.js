@@ -167,7 +167,7 @@ export function openTaskEditor(task, preset = {}) {
       ${task ? `<button type="button" class="btn ghost danger" data-role="delete">Delete</button>` : ''}
       ${task ? `<button type="button" class="btn ghost" data-role="done">${task.doneAt ? 'Mark not done' : 'Mark done'}</button>` : ''}
       <span class="spacer"></span>
-      <button type="button" class="btn" data-role="close">Cancel</button>
+      <button type="button" class="btn cancel" data-role="close">Cancel</button>
       <button type="submit" class="btn primary">${task ? 'Save' : 'Add task'}</button>
     </footer>
   </form>`);
@@ -277,7 +277,7 @@ export function openEventEditor(ev, preset = {}) {
     <footer class="editor-actions">
       ${ev ? `<button type="button" class="btn ghost danger" data-role="delete">Delete</button>` : ''}
       <span class="spacer"></span>
-      <button type="button" class="btn" data-role="close">Cancel</button>
+      <button type="button" class="btn cancel" data-role="close">Cancel</button>
       <button type="submit" class="btn primary">${ev ? 'Save' : 'Add event'}</button>
     </footer>
   </form>`);

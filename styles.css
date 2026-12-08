@@ -20,6 +20,7 @@
   --danger: #B8322A;
   --hatch: rgba(23, 35, 58, .10);
   --radius: 11px;
+  --tabbar: calc(64px + env(safe-area-inset-bottom));
   --font: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   color-scheme: light;
 }
@@ -54,6 +55,7 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 button, input, select, textarea { font: inherit; color: inherit; }
+a, button, [role="button"], label { -webkit-tap-highlight-color: transparent; }
 a { color: inherit; }
 [hidden] { display: none !important; }
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
@@ -180,7 +182,7 @@ h2 {
 .row.is-done .check[aria-pressed="true"] .ic { color: var(--fg); }
 .row.is-done .pill { background: var(--hover); }
 .row[data-drag] { cursor: grab; }
-[data-drag] { -webkit-user-select: none; user-select: none; }
+[data-drag] { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
 .row.compact { grid-template-columns: auto minmax(0, 1fr); gap: 4px 10px; padding: 8px 10px; }
 .row.compact .check { width: 22px; height: 22px; }
 .row.compact .row-tags { grid-column: 2; justify-content: flex-start; }
@@ -258,7 +260,7 @@ h2 {
   background: var(--paper-2);
   border: 1px solid var(--contour); border-radius: 14px;
 }
-.grid-head, .grid-body { display: grid; grid-template-columns: 52px repeat(7, minmax(0, 1fr)); }
+.grid-head, .grid-body { display: grid; grid-template-columns: 52px repeat(var(--days, 7), minmax(0, 1fr)); }
 .grid-head { border-bottom: 1px solid var(--contour); }
 .col-head {
   display: flex; align-items: baseline; justify-content: center; gap: 6px;
@@ -308,6 +310,8 @@ h2 {
 .blk.is-done .blk-dot { background: currentColor; }
 .blk.is-missed { outline: 2px dashed var(--fg); outline-offset: -4px; }
 .drag-source { opacity: .4; }
+/* A finger holding still on an item: it gives a little, then lifts. */
+.pressing { transform: scale(.96); filter: brightness(.94); transition: transform .35s ease, filter .35s ease; }
 .is-dragging, .is-dragging * { cursor: grabbing !important; -webkit-user-select: none; user-select: none; }
 .lift {
   position: fixed; left: 0; top: 0; z-index: 60; pointer-events: none;
@@ -342,6 +346,27 @@ h2 {
   color: var(--ink); font-size: .78rem; font-weight: 650;
 }
 .drop-ghost.bad { border-color: var(--danger); color: var(--danger); }
+
+/* Phone: the waiting tasks as one swipeable row above the calendar. */
+.strip { margin-bottom: 10px; border-radius: 12px; }
+.strip.drop-ok { outline: 2px solid var(--ink); outline-offset: 4px; }
+.strip-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.strip-head h2 { margin: 0; }
+.strip-row {
+  display: flex; gap: 8px; margin: 0 -16px; padding: 8px 16px 4px;
+  overflow-x: auto; scroll-snap-type: x proximity; scroll-padding: 0 16px; scrollbar-width: none;
+}
+.strip-row::-webkit-scrollbar { display: none; }
+.strip .hint { margin: 4px 0 0; font-size: .82rem; }
+.chip-task {
+  flex: none; display: flex; flex-direction: column; align-items: flex-start; gap: 1px;
+  min-width: 112px; max-width: 200px; padding: 8px 12px;
+  border: 0; border-radius: 10px;
+  background: var(--bg); color: var(--fg);
+  text-align: left; cursor: grab; scroll-snap-align: start;
+}
+.chip-task b { max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: .9rem; font-weight: 650; }
+.chip-task span { font-size: .76rem; opacity: .85; white-space: nowrap; }
 
 /* ---------- Tasks ---------- */
 
@@ -551,13 +576,36 @@ body.gated main { display: grid; justify-items: center; align-content: start; pa
   .stop { grid-template-columns: 58px 30px minmax(0, 1fr); }
   .stop-time { font-size: .8rem; }
   .moves { padding-left: 0; }
-  .week { grid-template-columns: 1fr; }
-  .waiting { position: static; max-height: none; }
-  .grid { height: 70vh; overflow-x: auto; }
-  .grid-head, .grid-scroll { min-width: 680px; }
+  /* Week fills the screen between the top and the tab bar; the calendar scrolls inside. */
+  main:has(.page-week) { padding-bottom: 0; }
+  .page-week {
+    display: flex; flex-direction: column;
+    height: calc(100vh - 20px - var(--tabbar)); height: calc(100dvh - 20px - var(--tabbar));
+  }
+  .page-week .page-head { flex-wrap: nowrap; align-items: center; margin-bottom: 12px; }
+  .page-week h1 { font-size: 1.3rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .page-week .page-head > div:first-child { min-width: 0; }
+  .page-week .head-actions { flex-wrap: nowrap; gap: 6px; }
+  .page-week .lede { display: none; }
+  .week-nav { margin-right: 0; }
+  .week { display: flex; flex-direction: column; align-items: stretch; flex: 1; min-height: 0; gap: 0; }
+  .strip { min-width: 0; }
+  .grid { flex: 1; height: auto; min-height: 0; margin-bottom: 10px; }
+  .grid-head, .grid-body { grid-template-columns: 40px repeat(var(--days, 3), minmax(0, 1fr)); }
+  .hours span { right: 6px; }
+  .col-head { padding: 8px 2px; }
+  .blk { padding: 3px 6px; }
   .cat-item { grid-template-columns: 36px minmax(0, 1fr) auto; }
   .cat-count { display: none; }
   .nav-settings { margin-top: 0; }
+  #toast { bottom: calc(var(--tabbar) + 12px); }
+  .quick { flex-wrap: wrap; }
+  .quick input { flex: 1 1 180px; }
+  /* The X in the dialog's head already closes it; keep the footer to the actions. */
+  .editor-actions .cancel { display: none; }
+  .editor-actions { flex-wrap: wrap; }
+  /* Under 16px, iPhone zooms the page when a field is tapped. */
+  input:not([type="checkbox"]):not([type="radio"]), select, textarea { font-size: max(16px, 1em); }
   .set-row { grid-template-columns: minmax(0, 1fr); }
   body.gated main { padding-top: 32px; }
 }

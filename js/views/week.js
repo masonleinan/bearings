@@ -1,11 +1,13 @@
-// Week: seven day columns with events and scheduled tasks. Drag a waiting task onto a
-// time to schedule it; drag a block to move it; drag a task back to the panel to unschedule.
+// Week: day columns with events and scheduled tasks. Drag a waiting task onto a time to
+// schedule it; drag a block to move it; drag a task back to the waiting list to unschedule.
+// A laptop shows the whole week; a phone shows three days at a time, and touch dragging
+// starts with press and hold so a quick swipe still scrolls.
 
 import { state, save, findTask, findEvent, category } from '../store.js';
 import { itemsOn, toBeScheduled, blockedRanges, layoutLanes, isMissed, eventOccurrences } from '../plan.js';
 import {
   addDays, startOfWeek, fromKey, fmtTime, fmtRange, fmtShortDate, dayWord, diffDays,
-  DAY_SHORT, MONTH_LONG, todayKey, nowMinutes, snapTo,
+  DAY_SHORT, MONTH_SHORT, MONTH_LONG, todayKey, nowMinutes, snapTo,
 } from '../dates.js';
 import { checkPlacement, deadlineState, deadlineLabel } from '../timing.js';
 import { taskRow, byUrgency } from '../rows.js';
@@ -15,18 +17,26 @@ import { icon } from '../icons.js';
 import { openTaskEditor, openEventEditor } from '../editors.js';
 
 const H = 48; // pixels per hour
-let offset = 0; // weeks from this week
+const PHONE_DAYS = 3;
+const narrow = matchMedia('(max-width: 760px)');
+let anchor = null; // a day in the range being shown; null means today
 let scrollTop = null;
 let drag = null;
 
 export const isDragging = () => !!drag;
 
-function weekTitle(start, today) {
-  const end = addDays(start, 6);
+const dayCount = () => (narrow.matches ? PHONE_DAYS : 7);
+const firstShown = (today) => (narrow.matches ? anchor ?? today : startOfWeek(anchor ?? today));
+
+const lengthText = (m) => (m < 60 ? `${m} min` : m % 60 ? `${Math.floor(m / 60)} hr ${m % 60} min` : `${m / 60} hr`);
+
+function rangeTitle(start, count, today) {
+  const end = addDays(start, count - 1);
   const a = fromKey(start);
   const b = fromKey(end);
   const year = a.getFullYear() !== fromKey(today).getFullYear() ? `, ${a.getFullYear()}` : '';
-  if (a.getMonth() === b.getMonth()) return `${MONTH_LONG[a.getMonth()]} ${a.getDate()} to ${b.getDate()}${year}`;
+  const month = (count < 7 ? MONTH_SHORT : MONTH_LONG)[a.getMonth()]; // short on a phone, to fit
+  if (a.getMonth() === b.getMonth()) return `${month} ${a.getDate()} to ${b.getDate()}${year}`;
   return `${fmtShortDate(start)} to ${fmtShortDate(end)}${year}`;
 }
 
@@ -59,9 +69,31 @@ function dayColumn(date, ctx) {
   </div>`;
 }
 
+// The waiting tasks on a phone: one swipeable row, so the calendar keeps the screen.
+function waitingStrip(waiting, ctx) {
+  const chip = (t) => {
+    const c = colorOf(category(t.categoryId));
+    const meta = [lengthText(t.minutes || 30), t.deadline ? lowerFirst(deadlineLabel(t.deadline, ctx.today)) : ''].filter(Boolean).join(', ');
+    return `<button class="chip-task" data-action="edit-task" data-drag="task" data-id="${esc(t.id)}" style="--bg:${c.bg};--fg:${c.fg}">
+      <b>${esc(t.title)}</b><span>${esc(meta)}</span></button>`;
+  };
+  return `<section class="strip" data-drop="unschedule" aria-labelledby="h-waiting">
+    <div class="strip-head">
+      <h2 id="h-waiting">To be scheduled <span class="count">${waiting.length}</span></h2>
+      <button class="btn ghost small" data-action="add-task">${icon('plus')}Add task</button>
+    </div>
+    ${waiting.length
+      ? `<div class="strip-row">${waiting.map(chip).join('')}</div><p class="hint">Hold a task, then drag it onto a time.</p>`
+      : `<p class="hint">Nothing waiting. Drag a scheduled task here to take it off the calendar.</p>`}
+  </section>`;
+}
+
 export function render(ctx) {
-  const start = addDays(startOfWeek(ctx.today), offset * 7);
-  const days = Array.from({ length: 7 }, (_, i) => addDays(start, i));
+  const phone = narrow.matches;
+  const count = dayCount();
+  const start = firstShown(ctx.today);
+  const atNow = start === (phone ? ctx.today : startOfWeek(ctx.today));
+  const days = Array.from({ length: count }, (_, i) => addDays(start, i));
   const waiting = toBeScheduled(state.tasks).sort(byUrgency);
   const hours = Array.from({ length: 23 }, (_, i) => i + 1)
     .map((h) => `<span style="top:${h * H}px">${fmtTime(h * 60)}</span>`)
@@ -70,27 +102,31 @@ export function render(ctx) {
   return `<section class="page page-week">
     <header class="page-head">
       <div>
-        <h1>${weekTitle(start, ctx.today)}</h1>
+        <h1>${rangeTitle(start, count, ctx.today)}</h1>
         <p class="lede">Drag a task onto a time to schedule it. Click an empty time to add an event.</p>
       </div>
       <div class="head-actions">
         <div class="week-nav">
-          <button class="btn icon" data-action="week-prev" aria-label="Previous week">${icon('left')}</button>
-          <button class="btn" data-action="week-now" ${offset === 0 ? 'disabled' : ''}>This week</button>
-          <button class="btn icon" data-action="week-next" aria-label="Next week">${icon('right')}</button>
+          <button class="btn icon" data-action="week-prev" aria-label="${phone ? 'Earlier days' : 'Previous week'}">${icon('left')}</button>
+          <button class="btn" data-action="week-now" ${atNow ? 'disabled' : ''}>${phone ? 'Today' : 'This week'}</button>
+          <button class="btn icon" data-action="week-next" aria-label="${phone ? 'Later days' : 'Next week'}">${icon('right')}</button>
         </div>
-        <button class="btn primary" data-action="add-event">${icon('plus')}Add event</button>
+        ${phone
+          ? `<button class="btn icon primary" data-action="add-event" aria-label="Add event">${icon('plus')}</button>`
+          : `<button class="btn primary" data-action="add-event">${icon('plus')}Add event</button>`}
       </div>
     </header>
     <div class="week">
-      <aside class="waiting" data-drop="unschedule" aria-labelledby="h-waiting">
+      ${phone
+        ? waitingStrip(waiting, ctx)
+        : `<aside class="waiting" data-drop="unschedule" aria-labelledby="h-waiting">
         <h2 id="h-waiting">To be scheduled <span class="count">${waiting.length}</span></h2>
         ${waiting.length
           ? `<div class="stack">${waiting.map((t) => taskRow(t, ctx, { compact: true, draggable: true })).join('')}</div>`
           : `<p class="hint">Nothing waiting. Drag a scheduled task here to take it off the calendar.</p>`}
         <button class="btn ghost small add-waiting" data-action="add-task">${icon('plus')}Add task</button>
-      </aside>
-      <div class="grid">
+      </aside>`}
+      <div class="grid" style="--days:${count}">
         <div class="grid-head">
           <span></span>
           ${days.map((d) => {
@@ -116,9 +152,14 @@ export function after(root) {
   sc.addEventListener('scroll', () => { scrollTop = sc.scrollTop; }, { passive: true });
 }
 
-onAction('week-prev', () => { offset -= 1; rerender(); });
-onAction('week-next', () => { offset += 1; rerender(); });
-onAction('week-now', () => { offset = 0; rerender(); });
+onAction('week-prev', () => { anchor = addDays(firstShown(todayKey()), -dayCount()); rerender(); });
+onAction('week-next', () => { anchor = addDays(firstShown(todayKey()), dayCount()); rerender(); });
+onAction('week-now', () => { anchor = null; rerender(); });
+
+// Turning a tablet or resizing the window between laptop and phone widths.
+narrow.addEventListener('change', () => {
+  if (!drag && location.hash === '#week') rerender();
+});
 
 // Click on empty time: add an event there, on the half hour.
 onAction('slot', (el, e) => {
@@ -138,10 +179,12 @@ onAction('open-block', (el) => {
 });
 
 /* ---------- Drag and drop ----------
-   Pointer-based, so it works the same with a mouse now and with touch later.
-   Press on a task or block and move a few pixels to start dragging. */
+   Pointer-based, for mouse and touch alike. With a mouse, press on a task or block and move
+   a few pixels. With a finger, hold still for a moment first; moving sooner scrolls instead. */
 
 const START_PX = 5;
+const HOLD_MS = 380;
+const TOUCH_SLOP = 8;
 let press = null; // a press that may turn into a drag
 let lift = null; // the label that follows the pointer
 let ghost = null; // the drop preview inside a day column
@@ -194,7 +237,25 @@ function showGhost(day, v) {
 }
 const hideGhost = () => ghost?.remove();
 
-function startDrag(el, pointerId, x, y) {
+function cancelPress() {
+  if (!press) return;
+  clearTimeout(press.timer);
+  press.el.classList.remove('pressing');
+  press = null;
+}
+
+// A finger held still long enough: pick the item up.
+function holdDone() {
+  const p = press;
+  if (!p) return;
+  cancelPress();
+  startDrag(p.el, p.pointerId, p.x, p.y, true);
+  if (!drag) return;
+  navigator.vibrate?.(8);
+  track(p.x, p.y);
+}
+
+function startDrag(el, pointerId, x, y, touch = false) {
   let d;
   if (el.dataset.drag === 'task') {
     const t = findTask(el.dataset.id);
@@ -212,6 +273,8 @@ function startDrag(el, pointerId, x, y) {
   // Where in a block it was grabbed, so the block doesn't jump under the pointer.
   d.grab = el.classList.contains('blk') ? snapTo(((y - el.getBoundingClientRect().top) / H) * 60, 15) : 0;
   d.source = el;
+  d.touch = touch;
+  d.pointerId = pointerId;
   d.x = x;
   d.y = y;
   drag = d;
@@ -230,7 +293,6 @@ function startDrag(el, pointerId, x, y) {
 function track(x, y) {
   drag.x = x;
   drag.y = y;
-  lift.style.transform = `translate(${x + 14}px, ${y + 12}px)`;
   const under = document.elementFromPoint(x, y);
   const day = under?.closest('.page-week .day');
   const panel = under?.closest('[data-drop="unschedule"]');
@@ -245,23 +307,37 @@ function track(x, y) {
   const note = v ? (v.ok ? `${DAY_SHORT[fromKey(v.date).getDay()]}, ${fmtRange(v.start, v.end)}` : v.reason) : drag.panel ? 'Back to To be scheduled' : '';
   const html = `<b>${esc(drag.title)}</b>${note ? `<span class="lift-note${v && !v.ok ? ' bad' : ''}">${esc(note)}</span>` : ''}`;
   if (lift.innerHTML !== html) lift.innerHTML = html;
-  // Scroll the grid when the pointer nears its top or bottom edge.
+  // Beside a mouse pointer; above a finger, where the finger doesn't cover it.
+  const lx = drag.touch ? Math.max(8, Math.min(x - 30, innerWidth - lift.offsetWidth - 8)) : x + 14;
+  const ly = drag.touch ? y - lift.offsetHeight - 36 : y + 12;
+  lift.style.transform = `translate(${lx}px, ${ly}px)`;
+  // Scroll the grid when the pointer rests just inside its top or bottom edge. Passing
+  // through on the way in (carrying a task down from the waiting list) doesn't count.
   const sc = document.getElementById('grid-scroll');
   const r = sc?.getBoundingClientRect();
-  drag.scroll = r && x > r.left && x < r.right ? (y < r.top + 36 ? -10 : y > r.bottom - 36 ? 10 : 0) : 0;
+  const edge = drag.touch ? 48 : 36;
+  const inside = r && x > r.left && x < r.right && y > r.top && y < r.bottom;
+  const dir = inside ? (y < r.top + edge ? -10 : y > r.bottom - edge ? 10 : 0) : 0;
+  if (dir !== drag.scroll) drag.edgeSince = performance.now();
+  drag.scroll = dir;
   if (drag.scroll && !scrollLoop) scrollLoop = requestAnimationFrame(autoScroll);
 }
+
+const EDGE_WAIT_MS = 250;
 
 function autoScroll() {
   scrollLoop = 0;
   if (!drag?.scroll) return;
-  document.getElementById('grid-scroll').scrollTop += drag.scroll;
-  track(drag.x, drag.y);
+  if (performance.now() - drag.edgeSince >= EDGE_WAIT_MS) {
+    document.getElementById('grid-scroll').scrollTop += drag.scroll;
+    track(drag.x, drag.y);
+  }
+  if (drag?.scroll && !scrollLoop) scrollLoop = requestAnimationFrame(autoScroll);
 }
 
 function endDrag() {
   drag = null;
-  press = null;
+  cancelPress();
   hideGhost();
   lift?.remove();
   lift = null;
@@ -316,27 +392,47 @@ async function dropEvent(d, v) {
 }
 
 document.addEventListener('pointerdown', (e) => {
-  if (e.button !== 0 || e.pointerType === 'touch') return;
   const el = e.target.closest?.('.page-week [data-drag]');
-  if (!el || e.target.closest('.check')) return;
+  if (!el || e.target.closest('.check') || drag) return;
+  cancelPress();
+  if (e.pointerType === 'touch') {
+    press = { el, pointerId: e.pointerId, x: e.clientX, y: e.clientY, touch: true, timer: setTimeout(holdDone, HOLD_MS) };
+    el.classList.add('pressing');
+    return;
+  }
+  if (e.button !== 0) return;
   press = { el, pointerId: e.pointerId, x: e.clientX, y: e.clientY };
 });
 
 document.addEventListener('pointermove', (e) => {
   if (drag) {
-    track(e.clientX, e.clientY);
+    if (e.pointerId === drag.pointerId) track(e.clientX, e.clientY);
     return;
   }
-  if (!press || Math.hypot(e.clientX - press.x, e.clientY - press.y) < START_PX) return;
+  if (!press || e.pointerId !== press.pointerId) return;
+  const moved = Math.hypot(e.clientX - press.x, e.clientY - press.y);
+  if (press.touch) {
+    if (moved > TOUCH_SLOP) cancelPress(); // moving before the hold means scrolling
+    return;
+  }
+  if (moved < START_PX) return;
   const p = press;
   press = null;
   startDrag(p.el, p.pointerId, p.x, p.y);
   if (drag) track(e.clientX, e.clientY);
 });
 
+// While dragging with a finger, the page must not scroll or show the press-and-hold menu.
+document.addEventListener('touchmove', (e) => {
+  if (drag) e.preventDefault();
+}, { passive: false });
+document.addEventListener('contextmenu', (e) => {
+  if (drag || press?.touch) e.preventDefault();
+});
+
 document.addEventListener('pointerup', async (e) => {
-  press = null;
-  if (!drag) return;
+  if (press && e.pointerId === press.pointerId) cancelPress();
+  if (!drag || e.pointerId !== drag.pointerId) return;
   track(e.clientX, e.clientY);
   const d = drag;
   endDrag();
@@ -358,6 +454,7 @@ document.addEventListener('pointerup', async (e) => {
 });
 
 document.addEventListener('pointercancel', () => {
+  cancelPress();
   if (!drag) return;
   endDrag();
   rerender();

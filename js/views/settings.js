@@ -135,7 +135,7 @@ const dialogHead = (title) => `<header class="editor-head">
 const dialogFoot = (submit, cls = 'primary') => `<p class="form-error" role="alert"></p>
   <footer class="editor-actions">
     <span class="spacer"></span>
-    <button type="button" class="btn" data-action="dlg-close">Cancel</button>
+    <button type="button" class="btn cancel" data-action="dlg-close">Cancel</button>
     <button type="submit" class="btn ${cls}">${submit}</button>
   </footer>`;
 
