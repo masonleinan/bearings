@@ -162,9 +162,21 @@ window.addEventListener('hashchange', render);
 setRenderer(render);
 subscribe(render);
 
+// If storage takes a while (an older copy open in another tab or window), say why.
+const slow = setTimeout(() => {
+  if (getStatus() !== 'loading') return;
+  main.innerHTML = `<section class="gate"><h1>Bearings is waiting</h1>
+    <p class="lede">An older copy of Bearings is open in another tab or window. Close it, and this one will open.</p></section>`;
+  document.body.classList.add('gated');
+}, 2500);
+
 init()
-  .then(render)
+  .then(() => {
+    clearTimeout(slow);
+    render();
+  })
   .catch((err) => {
+    clearTimeout(slow);
     main.innerHTML = `<section class="page"><h1>Bearings couldn't open its storage</h1>
       <p class="lede">${esc(err?.message || String(err))}</p>
       <p>Private browsing windows can block storage. Try a normal window.</p></section>`;

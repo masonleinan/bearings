@@ -21,11 +21,16 @@ function open() {
       };
       req.onsuccess = () => {
         const db = req.result;
-        db.onversionchange = () => db.close();
+        // Another tab is upgrading or erasing Bearings: step aside, then start fresh.
+        db.onversionchange = () => {
+          db.close();
+          location.reload();
+        };
         resolve(db);
       };
       req.onerror = () => reject(req.error);
-      req.onblocked = () => reject(new Error('Bearings is open in another tab. Close it and reload.'));
+      // An older copy of Bearings in another tab is holding storage open. The request keeps
+      // waiting and goes through once that tab closes; app.js tells the person meanwhile.
     });
   }
   return opening;
