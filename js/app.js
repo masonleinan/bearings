@@ -4,6 +4,8 @@
 import './common.js';
 import * as today from './views/today.js';
 import * as week from './views/week.js';
+import * as month from './views/month.js';
+import * as year from './views/year.js';
 import * as tasks from './views/tasks.js';
 import * as categories from './views/categories.js';
 import * as settings from './views/settings.js';
@@ -13,8 +15,10 @@ import { esc, runAction, setRenderer, takePendingFocus, dialog, closeDialog } fr
 import { icon } from './icons.js';
 import { todayKey, nowMinutes } from './dates.js';
 
-const VIEWS = { today, week, tasks, categories, settings };
-const TITLES = { today: 'Today', week: 'Week', tasks: 'Tasks', categories: 'Categories', settings: 'Settings' };
+const VIEWS = { today, week, month, year, tasks, categories, settings };
+const TITLES = { today: 'Today', week: 'Week', month: 'Month', year: 'Year', tasks: 'Tasks', categories: 'Categories', settings: 'Settings' };
+// Week, Month and Year sit under one item in the main menu.
+const NAV_OF = { month: 'week', year: 'week' };
 const main = document.getElementById('view');
 let current = null;
 let stamp = '';
@@ -31,10 +35,11 @@ function focusKey(el) {
   if (!el || el === main || !main.contains(el)) return null;
   if (el.id) return `#${CSS.escape(el.id)}`;
   if (el.name && el.value) return `[name="${CSS.escape(el.name)}"][value="${CSS.escape(el.value)}"]`;
-  const { action, id, value } = el.dataset;
+  const { action, id, value, date } = el.dataset;
   if (!action) return null;
   let sel = `[data-action="${action}"]`;
   if (id) sel += `[data-id="${CSS.escape(id)}"]`;
+  if (date) sel += `[data-date="${CSS.escape(date)}"]`;
   if (value) sel += `[data-value="${CSS.escape(value)}"]`;
   return sel;
 }
@@ -71,7 +76,7 @@ function render() {
   VIEWS[name].after?.(main, ctx);
 
   document.querySelectorAll('[data-nav]').forEach((a) => {
-    if (a.dataset.nav === name) a.setAttribute('aria-current', 'page');
+    if (a.dataset.nav === (NAV_OF[name] || name)) a.setAttribute('aria-current', 'page');
     else a.removeAttribute('aria-current');
   });
   document.title = `${TITLES[name]}, Bearings`;
@@ -147,7 +152,7 @@ setInterval(lockIfIdle, 15000);
 
 // Keep "now" current on the screens that show it, without disturbing typing.
 setInterval(() => {
-  if (gate.active() || dlg.open || !['today', 'week'].includes(routeName())) return;
+  if (gate.active() || dlg.open || !['today', 'week', 'month'].includes(routeName())) return;
   const a = document.activeElement;
   if (a && main.contains(a) && a.matches('input, select, textarea')) return;
   if (`${todayKey()} ${nowMinutes()}` !== stamp) render();

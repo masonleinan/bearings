@@ -15,18 +15,19 @@ import { colorOf } from '../palette.js';
 import { esc, onAction, toast, rerender, lowerFirst } from '../ui.js';
 import { icon } from '../icons.js';
 import { openTaskEditor, openEventEditor } from '../editors.js';
+import { withUndo } from '../undo.js';
+import { focusDay, setFocus, tabs } from './calendar.js';
 
 const H = 48; // pixels per hour
 const PHONE_DAYS = 3;
 const narrow = matchMedia('(max-width: 760px)');
-let anchor = null; // a day in the range being shown; null means today
 let scrollTop = null;
 let drag = null;
 
 export const isDragging = () => !!drag;
 
 const dayCount = () => (narrow.matches ? PHONE_DAYS : 7);
-const firstShown = (today) => (narrow.matches ? anchor ?? today : startOfWeek(anchor ?? today));
+const firstShown = () => (narrow.matches ? focusDay() : startOfWeek(focusDay()));
 
 const lengthText = (m) => (m < 60 ? `${m} min` : m % 60 ? `${Math.floor(m / 60)} hr ${m % 60} min` : `${m / 60} hr`);
 
@@ -91,7 +92,7 @@ function waitingStrip(waiting, ctx) {
 export function render(ctx) {
   const phone = narrow.matches;
   const count = dayCount();
-  const start = firstShown(ctx.today);
+  const start = firstShown();
   const atNow = start === (phone ? ctx.today : startOfWeek(ctx.today));
   const days = Array.from({ length: count }, (_, i) => addDays(start, i));
   const waiting = toBeScheduled(state.tasks).sort(byUrgency);
@@ -99,12 +100,13 @@ export function render(ctx) {
     .map((h) => `<span style="top:${h * H}px">${fmtTime(h * 60)}</span>`)
     .join('');
 
-  return `<section class="page page-week">
-    <header class="page-head">
-      <div>
+  return `<section class="page page-cal page-week">
+    <header class="page-head cal-head">
+      <div class="cal-title">
         <h1>${rangeTitle(start, count, ctx.today)}</h1>
         <p class="lede">Drag a task onto a time to schedule it. Click an empty time to add an event.</p>
       </div>
+      ${tabs('week')}
       <div class="head-actions">
         <div class="week-nav">
           <button class="btn icon" data-action="week-prev" aria-label="${phone ? 'Earlier days' : 'Previous week'}">${icon('left')}</button>
@@ -152,9 +154,9 @@ export function after(root) {
   sc.addEventListener('scroll', () => { scrollTop = sc.scrollTop; }, { passive: true });
 }
 
-onAction('week-prev', () => { anchor = addDays(firstShown(todayKey()), -dayCount()); rerender(); });
-onAction('week-next', () => { anchor = addDays(firstShown(todayKey()), dayCount()); rerender(); });
-onAction('week-now', () => { anchor = null; rerender(); });
+onAction('week-prev', () => { setFocus(addDays(firstShown(), -dayCount())); rerender(); });
+onAction('week-next', () => { setFocus(addDays(firstShown(), dayCount())); rerender(); });
+onAction('week-now', () => { setFocus(null); rerender(); });
 
 // Turning a tablet or resizing the window between laptop and phone widths.
 narrow.addEventListener('change', () => {
@@ -351,32 +353,31 @@ function endDrag() {
 
 async function dropTask(d, v) {
   const t = findTask(d.id);
-  if (!t || (t.scheduled && t.scheduled.date === v.date && t.scheduled.start === v.start)) return;
+  if (!t || (t.scheduled && t.scheduled.date === v.date && t.scheduled.start === v.start)) return null;
   await save('tasks', { ...t, scheduled: { date: v.date, start: v.start } });
   const today = todayKey();
   const when = `${dayWord(v.date, today)} at ${fmtTime(v.start)}`;
+  const verb = t.scheduled ? 'Moved to' : 'Scheduled for';
   // Warn when the finish lands within two hours of the deadline.
   const slack = t.deadline ? diffDays(v.date, t.deadline.date) * 1440 + (t.deadline.min ?? 1440) - v.end : null;
   if (slack != null && slack >= 0 && slack <= 120) {
-    toast(`Scheduled for ${when}, close to when it's due (${lowerFirst(deadlineLabel(t.deadline, today))})`);
-  } else {
-    toast(`Scheduled for ${when}`);
+    return `${verb} ${when}, close to when it's due (${lowerFirst(deadlineLabel(t.deadline, today))})`;
   }
+  return `${verb} ${when}`;
 }
 
 async function dropEvent(d, v) {
   const ev = findEvent(d.id);
-  if (!ev) return;
+  if (!ev) return null;
   const when = `${dayWord(v.date, todayKey())} at ${fmtTime(v.start)}`;
   if (ev.repeat !== 'weekly') {
-    if (ev.date === v.date && ev.start === v.start) return;
+    if (ev.date === v.date && ev.start === v.start) return null;
     await save('events', { ...ev, date: v.date, start: v.start, end: v.end });
-    toast(`Moved to ${when}`);
-    return;
+    return `Moved to ${when}`;
   }
   // A weekly event: change only this day. Editing it can change every week.
   const occ = eventOccurrences([ev], d.fromDate)[0];
-  if (!occ || (v.date === d.fromDate && occ.start === v.start)) return;
+  if (!occ || (v.date === d.fromDate && occ.start === v.start)) return null;
   const exceptions = { ...(ev.exceptions || {}) };
   if (v.date === d.fromDate) {
     exceptions[d.fromDate] = { title: occ.title, categoryId: occ.categoryId, start: v.start, end: v.end };
@@ -388,7 +389,7 @@ async function dropEvent(d, v) {
       title: occ.title, categoryId: occ.categoryId, repeat: 'once', date: v.date, start: v.start, end: v.end, from: ev.id,
     });
   }
-  toast(`Moved this one to ${when}. Other weeks stay the same.`);
+  return `Moved this one to ${when}. Other weeks stay the same.`;
 }
 
 document.addEventListener('pointerdown', (e) => {
@@ -442,12 +443,14 @@ document.addEventListener('pointerup', async (e) => {
   if (d.target && !d.target.v.ok) {
     toast(`That time doesn't fit: ${lowerFirst(d.target.v.reason)}`);
   } else if (d.target) {
-    await (d.kind === 'task' ? dropTask(d, d.target.v) : dropEvent(d, d.target.v));
+    await withUndo(() => (d.kind === 'task' ? dropTask(d, d.target.v) : dropEvent(d, d.target.v)));
   } else if (d.panel) {
     const t = findTask(d.id);
     if (t?.scheduled) {
-      await save('tasks', { ...t, scheduled: null });
-      toast('Moved to To be scheduled');
+      await withUndo(async () => {
+        await save('tasks', { ...t, scheduled: null });
+        return 'Moved to To be scheduled';
+      });
     }
   }
   rerender();

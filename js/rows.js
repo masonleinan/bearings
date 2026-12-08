@@ -2,9 +2,9 @@
 
 import { category } from './store.js';
 import { colorOf } from './palette.js';
-import { timingLabel, deadlineState } from './timing.js';
+import { timingLabel, deadlineState, daysLabel } from './timing.js';
 import { isMissed } from './plan.js';
-import { fmtDay, fmtTime } from './dates.js';
+import { fmtDay, fmtTime, fmtRange } from './dates.js';
 import { esc } from './ui.js';
 import { icon } from './icons.js';
 
@@ -29,6 +29,22 @@ export function taskRow(task, ctx, opts = {}) {
       <span class="row-sub">${esc(sub.join(', '))}</span>
     </button>
     <span class="row-tags">${flag ? `<span class="flag">${flag}</span>` : ''}<span class="pill">${task.timeSensitive ? icon('clock') : ''}${esc(timingLabel(task, ctx.today))}</span></span>
+  </div>`;
+}
+
+// An event on a day, from eventOccurrences().
+export function eventRow(item) {
+  const cat = category(item.categoryId);
+  const c = colorOf(cat);
+  const days = item.recurring ? daysLabel(item.ref.days) : '';
+  const repeat = !item.recurring ? 'One time' : days === 'Weekends' ? 'Weekends' : `Every ${days || 'day'}`;
+  return `<div class="row is-event" style="--bg:${c.bg};--fg:${c.fg}">
+    <span class="ev-mark" aria-hidden="true">${icon('calendar')}</span>
+    <button class="row-main" data-action="edit-event" data-id="${esc(item.id)}" data-date="${esc(item.date)}">
+      <span class="row-title">${esc(item.title)}</span>
+      <span class="row-sub">${esc(`${cat ? cat.name : 'No category'}, ${fmtRange(item.start, item.end)}`)}</span>
+    </button>
+    <span class="row-tags"><span class="pill">${esc(repeat)}</span></span>
   </div>`;
 }
 

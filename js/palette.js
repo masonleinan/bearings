@@ -15,3 +15,6 @@ export const COLORS = [
 export const NEUTRAL = { id: 'none', name: 'None', bg: 'var(--row-neutral)', fg: 'var(--ink)' };
 
 export const colorOf = (category) => (category && COLORS.find((c) => c.id === category.color)) || NEUTRAL;
+
+// A small dot's color: the category's, or gray when there's no category.
+export const dotOf = (category) => (category ? colorOf(category).bg : 'var(--ink-3)');

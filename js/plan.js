@@ -61,7 +61,27 @@ export function isMissed(task, today, nowMin) {
   return task.scheduled.start + (task.minutes || 30) <= nowMin;
 }
 
-export const toBeScheduled = (tasks) => tasks.filter((t) => live(t) && !t.doneAt && !t.scheduled);
+// Unfinished tasks due on `date`.
+export const dueOn = (tasks, date) => tasks.filter((t) => live(t) && !t.doneAt && t.deadline?.date === date);
+
+// Days from `from` to `to` with something one-time on them: a one-time event, a scheduled
+// task or a due date. Weekly events are left out; they'd mark every week the same.
+// Gives each day the category of the first thing found on it.
+export function oneOffDays(state, from, to) {
+  const marks = new Map();
+  const add = (date, categoryId) => {
+    if (date && date >= from && date <= to && !marks.has(date)) marks.set(date, categoryId ?? null);
+  };
+  for (const ev of state.events) if (live(ev) && ev.repeat !== 'weekly') add(ev.date, ev.categoryId);
+  for (const t of state.tasks) {
+    if (!live(t)) continue;
+    if (t.scheduled) add(t.scheduled.date, t.categoryId);
+    if (t.deadline && !t.doneAt) add(t.deadline.date, t.categoryId);
+  }
+  return marks;
+}
+
+export const toBeScheduled =(tasks) => tasks.filter((t) => live(t) && !t.doneAt && !t.scheduled);
 
 // Everything that takes up time on `date`, except finished tasks and the task being moved.
 export function busyOn(state, date, exceptTaskId) {

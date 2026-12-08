@@ -4,6 +4,7 @@ import { state, save, remove, live, category, uid } from '../store.js';
 import { COLORS, colorOf } from '../palette.js';
 import { esc, onAction, toast, focusAfterRender, openDialog, closeDialog } from '../ui.js';
 import { icon } from '../icons.js';
+import { withUndo } from '../undo.js';
 
 const openCount = (id) => state.tasks.filter((t) => !t.deleted && !t.doneAt && t.categoryId === id).length;
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
@@ -88,8 +89,10 @@ onAction('cat-delete', (el) => {
   d.querySelector('[data-role="close"]').addEventListener('click', closeDialog);
   d.querySelector('[data-role="ok"]').addEventListener('click', async () => {
     closeDialog();
-    await remove('categories', c.id);
-    toast(`Deleted ${c.name}`);
+    await withUndo(async () => {
+      await remove('categories', c.id);
+      return `Deleted ${c.name}`;
+    });
   });
   d.querySelector('[data-role="close"]').focus();
 });

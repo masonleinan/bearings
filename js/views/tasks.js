@@ -3,8 +3,9 @@
 import { save, live, category } from '../store.js';
 import { colorOf, NEUTRAL } from '../palette.js';
 import { taskRow, bySchedule, byUrgency } from '../rows.js';
-import { esc, onAction, toast, focusAfterRender, rerender } from '../ui.js';
+import { esc, onAction, focusAfterRender, rerender } from '../ui.js';
 import { icon } from '../icons.js';
+import { withUndo } from '../undo.js';
 
 let filter = 'all'; // 'all', 'none', or a category id
 
@@ -84,17 +85,19 @@ onAction('form:quick-add', async (form) => {
   if (!title) return;
   const cat = category(filter);
   focusAfterRender('quick-input');
-  await save('tasks', {
-    title,
-    categoryId: cat ? cat.id : null,
-    minutes: 30,
-    days: [],
-    window: null,
-    deadline: null,
-    untilDone: false,
-    timeSensitive: false,
-    scheduled: null,
-    doneAt: null,
+  await withUndo(async () => {
+    await save('tasks', {
+      title,
+      categoryId: cat ? cat.id : null,
+      minutes: 30,
+      days: [],
+      window: null,
+      deadline: null,
+      untilDone: false,
+      timeSensitive: false,
+      scheduled: null,
+      doneAt: null,
+    });
+    return `Added: ${title}`;
   });
-  toast(`Added: ${title}`);
 });

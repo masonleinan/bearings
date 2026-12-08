@@ -2,10 +2,11 @@
 
 import { save, remove, live, category } from './store.js';
 import { colorOf } from './palette.js';
-import { esc, openDialog, closeDialog, toast, lowerFirst } from './ui.js';
+import { esc, openDialog, closeDialog, lowerFirst } from './ui.js';
 import { DAY_SHORT, WEEK_ORDER, todayKey, nowMinutes, parseTime, timeValue, fmtLong, weekday } from './dates.js';
 import { timingLabel, checkPlacement, deadlineState } from './timing.js';
 import { icon } from './icons.js';
+import { withUndo } from './undo.js';
 
 const LENGTHS = [15, 30, 45, 60, 90, 120, 180, 240];
 const lengthLabel = (m) => (m < 60 ? `${m} minutes` : m === 60 ? '1 hour' : `${m / 60} hours`);
@@ -196,21 +197,27 @@ export function openTaskEditor(task, preset = {}) {
     e.preventDefault();
     const result = validateTask(form, t, task);
     if (result.error) return showError(form, result.error);
-    await save('tasks', result.task);
-    closeDialog();
-    toast(task ? 'Task saved' : 'Task added');
+    await withUndo(async () => {
+      await save('tasks', result.task);
+      closeDialog();
+      return task ? 'Task saved' : 'Task added';
+    });
   });
 
   wireClose(d);
   wireDelete(d.querySelector('[data-role="delete"]'), () => 'Confirm delete', async () => {
-    await remove('tasks', task.id);
-    closeDialog();
-    toast('Task deleted');
+    await withUndo(async () => {
+      await remove('tasks', task.id);
+      closeDialog();
+      return 'Task deleted';
+    });
   });
   d.querySelector('[data-role="done"]')?.addEventListener('click', async () => {
-    await save('tasks', { ...task, doneAt: task.doneAt ? null : Date.now() });
-    closeDialog();
-    toast(task.doneAt ? 'Back on the list' : 'Checked off');
+    await withUndo(async () => {
+      await save('tasks', { ...task, doneAt: task.doneAt ? null : Date.now() });
+      closeDialog();
+      return task.doneAt ? 'Back on the list' : 'Checked off';
+    });
   });
 
   if (preset.focusSchedule) {
@@ -303,32 +310,35 @@ export function openEventEditor(ev, preset = {}) {
     const end = parseTime(f.end.value);
     if (!title) return showError(form, 'Give the event a name.');
     if (start == null || end == null || end <= start) return showError(form, 'Set an end time after the start time.');
-    if (occ && scope() === 'one') {
-      const date = f.date.value || occ;
-      const exceptions = { ...(ev.exceptions || {}) };
-      if (date === occ) {
-        exceptions[occ] = { title, categoryId, start, end };
-      } else {
-        exceptions[occ] = { cancelled: true };
-        await save('events', { title, categoryId, repeat: 'once', date, start, end, from: ev.id });
-      }
-      await save('events', { ...ev, exceptions });
-    } else {
-      const repeat = checkedValue(form, 'repeat');
-      const rec = { ...(ev || {}), title, categoryId, repeat, start, end, exceptions: ev?.exceptions || {} };
-      if (repeat === 'weekly') {
-        const days = checkedDays(form);
-        if (!days.length) return showError(form, 'Pick at least one day.');
-        rec.days = days;
-        rec.startDate = f.startDate.value || today;
-        delete rec.date;
-      } else {
-        rec.date = f.date.value || today;
-      }
-      await save('events', rec);
+    if (!(occ && scope() === 'one') && checkedValue(form, 'repeat') === 'weekly' && !checkedDays(form).length) {
+      return showError(form, 'Pick at least one day.');
     }
-    closeDialog();
-    toast(ev ? 'Event saved' : 'Event added');
+    await withUndo(async () => {
+      if (occ && scope() === 'one') {
+        const date = f.date.value || occ;
+        const exceptions = { ...(ev.exceptions || {}) };
+        if (date === occ) {
+          exceptions[occ] = { title, categoryId, start, end };
+        } else {
+          exceptions[occ] = { cancelled: true };
+          await save('events', { title, categoryId, repeat: 'once', date, start, end, from: ev.id });
+        }
+        await save('events', { ...ev, exceptions });
+      } else {
+        const repeat = checkedValue(form, 'repeat');
+        const rec = { ...(ev || {}), title, categoryId, repeat, start, end, exceptions: ev?.exceptions || {} };
+        if (repeat === 'weekly') {
+          rec.days = checkedDays(form);
+          rec.startDate = f.startDate.value || today;
+          delete rec.date;
+        } else {
+          rec.date = f.date.value || today;
+        }
+        await save('events', rec);
+      }
+      closeDialog();
+      return ev ? 'Event saved' : 'Event added';
+    });
   });
 
   wireClose(d);
@@ -336,13 +346,15 @@ export function openEventEditor(ev, preset = {}) {
     d.querySelector('[data-role="delete"]'),
     () => (occ && scope() === 'one' ? 'Delete this day' : 'Confirm delete'),
     async () => {
-      if (occ && scope() === 'one') {
-        await save('events', { ...ev, exceptions: { ...(ev.exceptions || {}), [occ]: { cancelled: true } } });
-      } else {
-        await remove('events', ev.id);
-      }
-      closeDialog();
-      toast('Event deleted');
+      await withUndo(async () => {
+        if (occ && scope() === 'one') {
+          await save('events', { ...ev, exceptions: { ...(ev.exceptions || {}), [occ]: { cancelled: true } } });
+        } else {
+          await remove('events', ev.id);
+        }
+        closeDialog();
+        return 'Event deleted';
+      });
     },
   );
   if (!ev) f.title.focus();

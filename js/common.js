@@ -1,6 +1,7 @@
 // Actions used on more than one screen.
 
-import { onAction, toast } from './ui.js';
+import { onAction } from './ui.js';
+import { withUndo } from './undo.js';
 import { save, findTask, findEvent } from './store.js';
 import { openTaskEditor, openEventEditor } from './editors.js';
 
@@ -8,8 +9,10 @@ onAction('toggle-done', async (el) => {
   const t = findTask(el.dataset.id);
   if (!t) return;
   const done = !t.doneAt;
-  await save('tasks', { ...t, doneAt: done ? Date.now() : null });
-  toast(done ? `Checked off: ${t.title}` : `Back on the list: ${t.title}`);
+  await withUndo(async () => {
+    await save('tasks', { ...t, doneAt: done ? Date.now() : null });
+    return done ? `Checked off: ${t.title}` : `Back on the list: ${t.title}`;
+  });
 });
 
 onAction('edit-task', (el) => {

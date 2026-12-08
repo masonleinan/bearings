@@ -226,6 +226,8 @@ export async function save(store, record, { quiet = false } = {}) {
   const rec = { ...record, id: record.id || uid(), createdAt: record.createdAt || now, updatedAt: now };
   const list = state[store];
   const i = list.findIndex((x) => x.id === rec.id);
+  const key = `${store}:${rec.id}`;
+  if (recording && !recording.has(key)) recording.set(key, { store, id: rec.id, prev: i >= 0 ? list[i] : null });
   if (i >= 0) list[i] = rec;
   else list.push(rec);
   if (!quiet) emit();
@@ -243,6 +245,39 @@ export async function saveSettings(patch) {
 export async function remove(store, id) {
   const rec = state[store].find((x) => x.id === id);
   if (rec) await save(store, { ...rec, deleted: true });
+}
+
+/* ---------- Undo ---------- */
+
+// While a change runs inside recordChanges(), save() keeps the version of each record it replaces.
+let recording = null;
+
+export async function recordChanges(work) {
+  const before = new Map();
+  recording = before;
+  let result;
+  try {
+    result = await work();
+  } finally {
+    recording = null;
+  }
+  const changes = [...before.values()].map((c) => ({ ...c, after: findIn(c)?.updatedAt }));
+  return { result, changes };
+}
+
+const findIn = (c) => state[c.store].find((x) => x.id === c.id);
+
+// Puts back what a recorded change replaced. Refuses if any of those records changed since.
+export async function revert(changes) {
+  if (changes.some((c) => findIn(c)?.updatedAt !== c.after)) {
+    throw new Problem("That has changed since, so it can't be undone.");
+  }
+  for (const c of changes) {
+    const now = findIn(c);
+    if (c.prev) await save(c.store, c.prev, { quiet: true });
+    else if (now) await save(c.store, { ...now, deleted: true }, { quiet: true });
+  }
+  emit();
 }
 
 export const live = (store) =>

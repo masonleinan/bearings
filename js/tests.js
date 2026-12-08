@@ -5,6 +5,7 @@ import { fmtTime, fmtDay, dayWord, addDays, startOfWeek, diffDays, weekday } fro
 import { daysLabel, timingLabel, checkPlacement, deadlineState } from './timing.js';
 import {
   eventOccurrences, isMissed, findFreeSlot, laterToday, nextDaySlot, layoutLanes, blockedRanges, toBeScheduled,
+  dueOn, oneOffDays,
 } from './plan.js';
 import * as cx from './crypto.js';
 
@@ -103,6 +104,16 @@ eq('blocked by window and now', blockedRanges(task({ window: { start: 540, end: 
 eq('blocked wrong day', blockedRanges(task({ days: [2, 4] }), MON, MON, 0), [[0, 1440]]);
 eq('blocked after deadline day', blockedRanges(task({ deadline: { date: MON, min: null } }), '2026-12-08', MON, 0), [[0, 1440]]);
 eq('blocked past day', blockedRanges(task(), '2026-12-06', MON, 0), [[0, 1440]]);
+
+// Month and Year
+const due = (id, date, over = {}) => task({ id, deadline: { date, min: null }, ...over });
+eq('due on a day', dueOn([due('a', MON), due('b', '2026-12-08'), due('c', MON, { doneAt: 1 }), due('d', MON, { deleted: true })], MON).map((t) => t.id), ['a']);
+const marks = oneOffDays({
+  events: [shift(), { id: 'e2', repeat: 'once', date: '2026-12-09', categoryId: 'c1' }, { id: 'e3', repeat: 'once', date: '2027-01-02', categoryId: null }],
+  tasks: [task({ scheduled: { date: MON, start: 600 }, categoryId: 'c2' }), due('x', '2026-12-20'), due('y', '2026-12-21', { doneAt: 1 })],
+}, '2026-12-01', '2026-12-31');
+eq('one-off days leave out weekly events and finished due dates', [...marks.keys()].sort(), [MON, '2026-12-09', '2026-12-20']);
+eq('one-off day keeps its category', marks.get('2026-12-09'), 'c1');
 
 // Encryption
 const throws = async (fn) => {

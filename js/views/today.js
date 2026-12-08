@@ -4,29 +4,15 @@
 import { state, save, findTask, category } from '../store.js';
 import { itemsOn, isMissed, toBeScheduled, laterToday, nextDaySlot } from '../plan.js';
 import { fmtLong, fmtTime, fmtRange, fmtDay, dayWord, todayKey, nowMinutes, toKey } from '../dates.js';
-import { daysLabel, deadlineState } from '../timing.js';
-import { taskRow, byUrgency, bySchedule } from '../rows.js';
+import { deadlineState } from '../timing.js';
+import { taskRow, eventRow, byUrgency, bySchedule } from '../rows.js';
 import { colorOf } from '../palette.js';
 import { esc, onAction, toast } from '../ui.js';
 import { icon } from '../icons.js';
 import { openTaskEditor } from '../editors.js';
+import { withUndo } from '../undo.js';
 
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
-
-function eventRow(item) {
-  const cat = category(item.categoryId);
-  const c = colorOf(cat);
-  const days = item.recurring ? daysLabel(item.ref.days) : '';
-  const repeat = !item.recurring ? 'One time' : days === 'Weekends' ? 'Weekends' : `Every ${days || 'day'}`;
-  return `<div class="row is-event" style="--bg:${c.bg};--fg:${c.fg}">
-    <span class="ev-mark" aria-hidden="true">${icon('calendar')}</span>
-    <button class="row-main" data-action="edit-event" data-id="${esc(item.id)}" data-date="${esc(item.date)}">
-      <span class="row-title">${esc(item.title)}</span>
-      <span class="row-sub">${esc(`${cat ? cat.name : 'No category'}, ${fmtRange(item.start, item.end)}`)}</span>
-    </button>
-    <span class="row-tags"><span class="pill">${esc(repeat)}</span></span>
-  </div>`;
-}
 
 function stop(item, ctx, tag) {
   const c = colorOf(category(item.categoryId));
@@ -140,8 +126,10 @@ onAction('move-later', async (el) => {
   if (!t) return;
   const slot = laterToday(state, t, todayKey(), nowMinutes());
   if (!slot) return toast('No free time left today that fits');
-  await save('tasks', { ...t, scheduled: slot });
-  toast(`Moved to ${fmtTime(slot.start)} today`);
+  await withUndo(async () => {
+    await save('tasks', { ...t, scheduled: slot });
+    return `Moved to ${fmtTime(slot.start)} today`;
+  });
 });
 
 onAction('move-next', async (el) => {
@@ -150,8 +138,10 @@ onAction('move-next', async (el) => {
   const today = todayKey();
   const slot = nextDaySlot(state, t, today, nowMinutes());
   if (!slot) return toast('No free time in the next two weeks that fits');
-  await save('tasks', { ...t, scheduled: slot });
-  toast(`Moved to ${dayWord(slot.date, today)} at ${fmtTime(slot.start)}`);
+  await withUndo(async () => {
+    await save('tasks', { ...t, scheduled: slot });
+    return `Moved to ${dayWord(slot.date, today)} at ${fmtTime(slot.start)}`;
+  });
 });
 
 onAction('move-pick', (el) => {
@@ -162,6 +152,8 @@ onAction('move-pick', (el) => {
 onAction('move-unschedule', async (el) => {
   const t = findTask(el.dataset.id);
   if (!t) return;
-  await save('tasks', { ...t, scheduled: null });
-  toast('Moved to To be scheduled');
+  await withUndo(async () => {
+    await save('tasks', { ...t, scheduled: null });
+    return 'Moved to To be scheduled';
+  });
 });

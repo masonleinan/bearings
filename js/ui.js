@@ -31,13 +31,41 @@ export function takePendingFocus() {
   return id;
 }
 
+// A short message at the bottom. action: { label, run } adds a button, like Undo, and keeps the
+// message up longer; it stays while the pointer is over it.
 let toastTimer = 0;
-export function toast(message) {
-  const el = document.getElementById('toast');
-  el.textContent = message;
-  el.classList.add('show');
+let toastHover = false;
+const toastEl = () => document.getElementById('toast');
+const hideToast = () => toastEl().classList.remove('show');
+function toastFor(ms) {
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => el.classList.remove('show'), 3200);
+  if (!toastHover) toastTimer = setTimeout(hideToast, ms);
+}
+
+export function toast(message, action = null) {
+  const el = toastEl();
+  if (!el.dataset.wired) {
+    el.dataset.wired = '1';
+    el.addEventListener('pointerenter', () => { toastHover = true; clearTimeout(toastTimer); });
+    el.addEventListener('pointerleave', () => { toastHover = false; toastFor(2000); });
+  }
+  const text = document.createElement('span');
+  text.textContent = message;
+  el.replaceChildren(text);
+  if (action) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'toast-act';
+    b.textContent = action.label;
+    b.addEventListener('click', () => {
+      hideToast();
+      action.run();
+    });
+    el.append(b);
+  }
+  el.classList.toggle('has-action', !!action);
+  el.classList.add('show');
+  toastFor(action ? 6000 : 3200);
 }
 
 export const dialog = () => document.getElementById('dlg');
