@@ -1,7 +1,7 @@
 // Checks for the date, timing, planning and encryption logic. Open tests.html to run them.
 // Uses fixed dates: 2026-12-07 is a Monday.
 
-import { fmtTime, fmtDay, dayWord, addDays, startOfWeek, diffDays, weekday } from './dates.js';
+import { fmtTime, fmtRangeShort, fmtDay, dayWord, addDays, startOfWeek, diffDays, weekday } from './dates.js';
 import { daysLabel, timingLabel, checkPlacement, deadlineState } from './timing.js';
 import {
   eventOccurrences, isMissed, findFreeSlot, laterToday, nextDaySlot, layoutLanes, blockedRanges, toBeScheduled,
@@ -32,6 +32,10 @@ eq('fmtTime 9am', fmtTime(540), '9am');
 eq('fmtTime 4:30pm', fmtTime(990), '4:30pm');
 eq('fmtTime midnight', fmtTime(0), '12am');
 eq('fmtTime noon', fmtTime(720), '12pm');
+eq('short range, both evening', fmtRangeShort(1080, 1170), '6 to 7:30pm');
+eq('short range, across noon', fmtRangeShort(540, 780), '9am to 1pm');
+eq('short range, to midnight', fmtRangeShort(1320, 1440), '10pm to 12am');
+eq('short range, morning', fmtRangeShort(555, 615), '9:15 to 10:15am');
 eq('weekday of Dec 7 is Monday', weekday(MON), 1);
 eq('startOfWeek from Sunday', startOfWeek('2026-12-13'), MON);
 eq('addDays across month', addDays('2026-11-30', 2), '2026-12-02');

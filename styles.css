@@ -164,14 +164,17 @@ h2 {
   border: 0; background: none; text-align: left; cursor: pointer;
 }
 .row-title { font-weight: 650; line-height: 1.25; overflow-wrap: anywhere; }
-.row-sub { font-size: .84rem; opacity: .85; }
+/* Secondary text stays full strength: smaller, not fainter. */
+.row-sub { font-size: .9rem; line-height: 1.3; }
+.row-time { font-weight: 700; font-variant-numeric: tabular-nums; }
 .row-tags { display: flex; align-items: center; justify-content: flex-end; gap: 6px; flex-wrap: wrap; }
 .pill {
   display: inline-flex; align-items: center; gap: 4px;
   padding: 3px 9px; border-radius: 999px;
-  background: rgba(255, 255, 255, .38);
-  font-size: .8rem; font-weight: 600; white-space: nowrap;
+  background: rgba(255, 255, 255, .5);
+  font-size: .86rem; font-weight: 600; white-space: nowrap;
 }
+.row.no-cat .pill { background: var(--paper-2); }
 /* A long rule wraps instead of running past its row. */
 .pill { max-width: 100%; }
 .day-panel .pill, .row.compact .pill { white-space: normal; border-radius: 10px; line-height: 1.25; }
@@ -179,7 +182,7 @@ h2 {
 .flag {
   padding: 3px 9px; border-radius: 999px;
   background: var(--fg); color: var(--bg);
-  font-size: .78rem; font-weight: 700; white-space: nowrap;
+  font-size: .84rem; font-weight: 700; white-space: nowrap;
 }
 .row.is-done { background: var(--row-done); color: var(--ink-3); }
 .row.is-done .row-title { text-decoration: line-through; text-decoration-thickness: 1.5px; }
@@ -191,9 +194,16 @@ h2 {
 .row.compact { grid-template-columns: auto minmax(0, 1fr); gap: 4px 10px; padding: 8px 10px; }
 .row.compact .check { width: 22px; height: 22px; }
 .row.compact .row-tags { grid-column: 2; justify-content: flex-start; }
-.row.compact .row-sub { font-size: .8rem; }
+.row.compact .row-sub { font-size: .86rem; }
+/* Where a row is narrow, its labels go under the title so the title and time keep room. */
+.stack, .stop-body, .preview, .missed-item { container-type: inline-size; }
+@container (max-width: 540px) {
+  .row { grid-template-columns: auto minmax(0, 1fr); gap: 4px 12px; }
+  .row-tags { grid-column: 2; justify-content: flex-start; }
+  .row .pill { white-space: normal; border-radius: 10px; line-height: 1.25; }
+}
 .ev-mark { display: grid; place-items: center; width: 26px; height: 26px; }
-.ev-mark .ic { width: 19px; height: 19px; opacity: .85; }
+.ev-mark .ic { width: 19px; height: 19px; }
 
 /* ---------- Today: the trail ---------- */
 
@@ -295,15 +305,24 @@ h2 {
 .blk {
   position: absolute; z-index: 2;
   display: flex; flex-direction: column;
-  padding: 4px 7px; overflow: hidden;
+  padding: 4px 6px; overflow: hidden;
   border-radius: 8px;
   background: var(--bg); color: var(--fg);
-  font-size: .8rem; line-height: 1.2;
+  font-size: .86rem; line-height: 1.2;
   cursor: pointer;
 }
 .blk:hover { filter: brightness(1.06); }
 .blk-title { display: block; font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.blk-time { font-size: .74rem; opacity: .85; white-space: nowrap; }
+/* Taller blocks give a long title a second line before cutting it short. */
+.blk.tall .blk-title {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+  white-space: normal;
+}
+.blk.tall .blk-time { white-space: normal; }
+/* A block squeezed into a narrow lane keeps just its title; the time is in its label and editor. */
+.blk { container-type: inline-size; }
+@container (max-width: 56px) { .blk-time { display: none; } }
+.blk-time { margin-top: 1px; overflow: hidden; font-size: .8rem; font-weight: 550; white-space: nowrap; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
 .blk.short { justify-content: center; padding-top: 0; padding-bottom: 0; }
 .blk.short .blk-time { display: none; }
 .blk-dot {
@@ -328,7 +347,7 @@ h2 {
   box-shadow: 0 10px 24px rgba(8, 16, 30, .25);
 }
 .lift b { max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 650; }
-.lift-note { font-size: .76rem; font-weight: 600; }
+.lift-note { font-size: .82rem; font-weight: 600; }
 .lift-note.bad { padding: 1px 7px; border-radius: 6px; background: var(--paper-2); color: var(--danger); }
 /* Allowed, but it shares the time with something else. */
 .lift-note.clash { padding: 1px 7px; border-radius: 6px; background: var(--paper-2); color: var(--warn); }
@@ -398,7 +417,7 @@ h2 {
   text-align: left; cursor: grab; scroll-snap-align: start;
 }
 .chip-task b { max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: .9rem; font-weight: 650; }
-.chip-task span { font-size: .76rem; opacity: .85; white-space: nowrap; }
+.chip-task span { font-size: .84rem; font-weight: 550; white-space: nowrap; }
 
 /* ---------- Tasks ---------- */
 
@@ -627,9 +646,10 @@ body.gated main { display: grid; justify-items: center; align-content: start; pa
 }
 .mday.is-today .mday-num { background: var(--ink); color: var(--paper); }
 .mlines { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.mline { display: flex; align-items: center; gap: 5px; min-width: 0; font-size: .75rem; line-height: 1.3; }
+.mline { display: flex; align-items: center; gap: 5px; min-width: 0; font-size: .8rem; line-height: 1.3; }
 .mline::before { content: ""; flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--c); }
 .mline span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mline b { font-weight: 700; font-variant-numeric: tabular-nums; }
 .mline.is-due::before { background: transparent; box-shadow: inset 0 0 0 2px var(--c); }
 .mline.is-done span { color: var(--ink-3); text-decoration: line-through; }
 .mmore { padding-left: 12px; color: var(--ink-3); font-size: .72rem; font-weight: 650; }
@@ -679,6 +699,10 @@ body.gated main { display: grid; justify-items: center; align-content: start; pa
 @media (max-width: 1100px) and (min-width: 761px) {
   .month-layout { grid-template-columns: minmax(0, 1fr); }
   .day-panel { position: static; max-height: none; }
+  /* Week: the waiting tasks go above the calendar, side by side, so all seven days keep their width. */
+  .week { grid-template-columns: minmax(0, 1fr); gap: 14px; }
+  .waiting { position: static; max-height: 240px; }
+  .waiting .stack { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 8px; }
 }
 
 /* ---------- Toast ---------- */
@@ -722,7 +746,7 @@ body.gated main { display: grid; justify-items: center; align-content: start; pa
   .row-tags { grid-column: 2; justify-content: flex-start; }
   .trail::before { left: 72px; }
   .stop { grid-template-columns: 58px 30px minmax(0, 1fr); }
-  .stop-time { font-size: .8rem; }
+  .stop-time { font-size: .86rem; }
   .moves { padding-left: 0; }
   /* Week fills the screen between the top and the tab bar; the calendar scrolls inside. */
   main:has(.page-week) { padding-bottom: 0; }

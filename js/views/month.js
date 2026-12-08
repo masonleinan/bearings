@@ -28,9 +28,10 @@ function linesOn(date, today) {
 }
 
 function line(it) {
-  const text = it.kind === 'due' ? `Due: ${it.title}` : it.kind === 'up' ? `Comes up: ${it.title}` : `${fmtTime(it.start)} ${it.title}`;
+  // The time or "Due" in bold, then the title.
+  const lead = it.kind === 'due' ? 'Due:' : it.kind === 'up' ? 'Comes up:' : fmtTime(it.start);
   const cls = ['mline', it.kind !== 'event' && it.kind !== 'task' && 'is-due', it.done && 'is-done'].filter(Boolean).join(' ');
-  return `<span class="${cls}" style="--c:${dotOf(category(it.categoryId))}"><span>${esc(text)}</span></span>`;
+  return `<span class="${cls}" style="--c:${dotOf(category(it.categoryId))}"><span><b>${esc(lead)}</b> ${esc(it.title)}</span></span>`;
 }
 
 function dayCell(date, ctx, month, selected) {

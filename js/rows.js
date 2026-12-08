@@ -9,6 +9,10 @@ import { fmtDay, fmtTime, fmtRange } from './dates.js';
 import { esc } from './ui.js';
 import { icon } from './icons.js';
 
+// The line under a title: the time first, in bold, so it's easy to find, then the category.
+const subLine = (when, cat) =>
+  `${when ? `<b class="row-time">${esc(when)}</b>, ` : ''}${esc(cat ? cat.name : 'No category')}`;
+
 // opts.time: time text for the sub-line; opts.showWhen: show the scheduled day and time;
 // opts.compact: tighter row; opts.draggable: can be dragged onto the week.
 export function taskRow(task, ctx, opts = {}) {
@@ -18,16 +22,14 @@ export function taskRow(task, ctx, opts = {}) {
   const missed = !done && isMissed(task, ctx.today, ctx.nowMin);
   const due = done ? null : deadlineState(task, ctx.today, ctx.nowMin);
   const flag = missed ? 'Missed' : due === 'overdue' ? 'Overdue' : due === 'soon' ? 'Due soon' : '';
-  const sub = [cat ? cat.name : 'No category'];
-  if (opts.time) sub.push(opts.time);
-  else if (opts.showWhen && task.scheduled) sub.push(`${fmtDay(task.scheduled.date, ctx.today)} at ${fmtTime(task.scheduled.start)}`);
+  const when = opts.time || (opts.showWhen && task.scheduled ? `${fmtDay(task.scheduled.date, ctx.today)} at ${fmtTime(task.scheduled.start)}` : '');
   const drag = opts.draggable ? ` data-drag="task" data-id="${esc(task.id)}"` : '';
-  const classes = ['row', done && 'is-done', opts.compact && 'compact'].filter(Boolean).join(' ');
+  const classes = ['row', done && 'is-done', opts.compact && 'compact', !cat && 'no-cat'].filter(Boolean).join(' ');
   return `<div class="${classes}" style="--bg:${c.bg};--fg:${c.fg}"${drag}>
     <button class="check" data-action="toggle-done" data-id="${esc(task.id)}" aria-pressed="${done}" aria-label="Done: ${esc(task.title)}">${icon('check')}</button>
     <button class="row-main" data-action="edit-task" data-id="${esc(task.id)}">
       <span class="row-title">${esc(task.title)}</span>
-      <span class="row-sub">${esc(sub.join(', '))}</span>
+      <span class="row-sub">${subLine(when, cat)}</span>
     </button>
     <span class="row-tags">${flag ? `<span class="flag">${flag}</span>` : ''}<span class="pill">${task.timeSensitive ? icon('clock') : ''}${esc(timingLabel(task, ctx.today))}</span></span>
   </div>`;
@@ -38,11 +40,11 @@ export function eventRow(item) {
   const cat = category(item.categoryId);
   const c = colorOf(cat);
   const repeat = describeRule(ruleOf(item.ref), item.ref.startDate);
-  return `<div class="row is-event" style="--bg:${c.bg};--fg:${c.fg}">
+  return `<div class="row is-event${cat ? '' : ' no-cat'}" style="--bg:${c.bg};--fg:${c.fg}">
     <span class="ev-mark" aria-hidden="true">${icon('calendar')}</span>
     <button class="row-main" data-action="edit-event" data-id="${esc(item.id)}" data-date="${esc(item.date)}">
       <span class="row-title">${esc(item.title)}</span>
-      <span class="row-sub">${esc(`${cat ? cat.name : 'No category'}, ${fmtRange(item.start, item.end)}`)}</span>
+      <span class="row-sub">${subLine(fmtRange(item.start, item.end), cat)}</span>
     </button>
     <span class="row-tags"><span class="pill">${esc(repeat)}</span></span>
   </div>`;

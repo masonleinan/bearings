@@ -45,6 +45,14 @@ export function fmtTime(min) {
 
 export const fmtRange = (a, b) => `${fmtTime(a)} to ${fmtTime(b)}`;
 
+// Shorter, for narrow calendar blocks: "6 to 7:30pm" when both times are on the same side
+// of noon, otherwise the same as fmtRange ("11am to 1pm").
+export function fmtRangeShort(a, b) {
+  const half = (m) => (Math.floor(m / 60) % 24 < 12 ? 'am' : 'pm');
+  if (half(a) !== half(b) || b - a >= 720) return fmtRange(a, b);
+  return `${fmtTime(a).slice(0, -2)} to ${fmtTime(b)}`;
+}
+
 // "Today", "Tomorrow", "Yesterday", a weekday within the next week, else "Dec 20".
 export function fmtDay(key, today) {
   const d = diffDays(today, key);

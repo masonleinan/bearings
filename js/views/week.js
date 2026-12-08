@@ -11,7 +11,7 @@ import {
 } from '../plan.js';
 import {
   addDays, startOfWeek, fromKey, fmtTime, fmtRange, fmtShortDate, dayWord, diffDays,
-  DAY_SHORT, MONTH_SHORT, MONTH_LONG, todayKey, nowMinutes, snapTo,
+  DAY_SHORT, MONTH_SHORT, MONTH_LONG, todayKey, nowMinutes, snapTo, fmtRangeShort,
 } from '../dates.js';
 import { checkPlacement, deadlineState, deadlineLabel } from '../timing.js';
 import { taskRow, byUrgency } from '../rows.js';
@@ -53,7 +53,7 @@ function block(it, ctx) {
   const missed = isTask && isMissed(it.ref, ctx.today, ctx.nowMin);
   const height = Math.max(((it.end - it.start) / 60) * H - 2, 16);
   const w = 100 / it.lanes;
-  const cls = ['blk', isTask ? 'is-task' : 'is-event', done && 'is-done', missed && 'is-missed', height < 36 && 'short']
+  const cls = ['blk', isTask ? 'is-task' : 'is-event', done && 'is-done', missed && 'is-missed', height < 36 && 'short', height >= 60 && 'tall']
     .filter(Boolean)
     .join(' ');
   const label = `${it.title}, ${fmtRange(it.start, it.end)}${missed ? ', missed' : ''}${done ? ', done' : ''}`;
@@ -64,7 +64,7 @@ function block(it, ctx) {
     aria-label="${esc(label)}" title="${esc(label)}"
     style="--bg:${c.bg};--fg:${c.fg};top:${(it.start / 60) * H + 1}px;height:${height}px;left:calc(${it.lane * w}% + 2px);width:calc(${w}% - 4px)">
     <span class="blk-title">${isTask ? `<span class="blk-dot" aria-hidden="true"></span>` : ''}${esc(it.title)}</span>
-    <span class="blk-time">${fmtRange(it.start, it.end)}</span>${edges}
+    <span class="blk-time">${fmtRangeShort(it.start, it.end)}</span>${edges}
   </div>`;
 }
 
@@ -251,7 +251,7 @@ function showGhost(day, v) {
   ghost.className = `drop-ghost${v.ok ? (v.clash ? ' clash' : '') : ' bad'}`;
   ghost.style.top = `${(v.start / 60) * H}px`;
   ghost.style.height = `${((v.end - v.start) / 60) * H}px`;
-  ghost.textContent = v.ok ? fmtRange(v.start, v.end) : '';
+  ghost.textContent = v.ok ? fmtRangeShort(v.start, v.end) : '';
 }
 const hideGhost = () => ghost?.remove();
 
@@ -426,7 +426,7 @@ function trackResize(x, y) {
   el.style.height = `${Math.max(((d.end - d.start) / 60) * H - 2, 16)}px`;
   el.classList.toggle('bad', !d.ok);
   const time = el.querySelector('.blk-time');
-  if (time) time.textContent = fmtRange(d.start, d.end);
+  if (time) time.textContent = fmtRangeShort(d.start, d.end);
   showLift(d.ok ? `${fmtRange(d.start, d.end)}, ${lengthText(d.end - d.start)}` : d.reason, !d.ok, d.clash, x, y);
   edgeScroll(x, y);
 }
