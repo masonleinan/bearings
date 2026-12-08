@@ -1,0 +1,138 @@
+// Starts Bearings: loads saved data, draws the current screen, and redraws on change.
+
+import './common.js';
+import * as today from './views/today.js';
+import * as week from './views/week.js';
+import * as tasks from './views/tasks.js';
+import * as categories from './views/categories.js';
+import { load, subscribe } from './store.js';
+import { esc, runAction, setRenderer, takePendingFocus, dialog, closeDialog } from './ui.js';
+import { icon } from './icons.js';
+import { todayKey, nowMinutes } from './dates.js';
+
+const VIEWS = { today, week, tasks, categories };
+const TITLES = { today: 'Today', week: 'Week', tasks: 'Tasks', categories: 'Categories' };
+const main = document.getElementById('view');
+let current = null;
+let stamp = '';
+
+const routeName = () => {
+  const r = location.hash.slice(1);
+  return VIEWS[r] ? r : 'today';
+};
+
+document.querySelectorAll('[data-icon]').forEach((a) => a.insertAdjacentHTML('afterbegin', icon(a.dataset.icon)));
+
+// A selector that finds the same control again after the screen is redrawn.
+function focusKey(el) {
+  if (!el || el === main || !main.contains(el)) return null;
+  if (el.id) return `#${CSS.escape(el.id)}`;
+  if (el.name && el.value) return `[name="${CSS.escape(el.name)}"][value="${CSS.escape(el.value)}"]`;
+  const { action, id, value } = el.dataset;
+  if (!action) return null;
+  let sel = `[data-action="${action}"]`;
+  if (id) sel += `[data-id="${CSS.escape(id)}"]`;
+  if (value) sel += `[data-value="${CSS.escape(value)}"]`;
+  return sel;
+}
+
+function render() {
+  if (week.isDragging()) return;
+  const name = routeName();
+  const changed = name !== current;
+  const key = changed ? null : focusKey(document.activeElement);
+  const ctx = { today: todayKey(), nowMin: nowMinutes() };
+  stamp = `${ctx.today} ${ctx.nowMin}`;
+
+  main.innerHTML = VIEWS[name].render(ctx);
+  VIEWS[name].after?.(main, ctx);
+
+  document.querySelectorAll('[data-nav]').forEach((a) => {
+    if (a.dataset.nav === name) a.setAttribute('aria-current', 'page');
+    else a.removeAttribute('aria-current');
+  });
+  document.title = `${TITLES[name]}, Bearings`;
+
+  const pending = takePendingFocus();
+  const target = (pending && document.getElementById(pending)) || (key && main.querySelector(key));
+  if (target) {
+    target.focus({ preventScroll: !pending });
+    if (pending && target.select && target.value) target.select();
+  } else if (changed && current !== null) {
+    window.scrollTo(0, 0);
+    main.focus({ preventScroll: true });
+  }
+  current = name;
+}
+
+/* ---------- Events ---------- */
+
+document.addEventListener('click', (e) => {
+  const el = e.target.closest('[data-action]');
+  if (!el || el.disabled) return;
+  runAction(el.dataset.action, el, e);
+});
+
+document.addEventListener('keydown', (e) => {
+  const t = e.target;
+  if ((e.key === 'Enter' || e.key === ' ') && t.matches?.('[role="button"][data-action]')) {
+    e.preventDefault();
+    runAction(t.dataset.action, t, e);
+  } else if (e.key === 'Enter' && t.matches?.('.cat-name')) {
+    e.preventDefault();
+    t.blur();
+  }
+});
+
+document.addEventListener('submit', (e) => {
+  const form = e.target;
+  if (!form.dataset.form) return;
+  e.preventDefault();
+  runAction(`form:${form.dataset.form}`, form, e);
+});
+
+document.addEventListener('change', (e) => {
+  const el = e.target.closest?.('[data-change]');
+  if (el) runAction(`change:${el.dataset.change}`, el, e);
+});
+
+// Close the dialog on a click outside it (press and release both on the backdrop).
+const dlg = dialog();
+let downOnBackdrop = false;
+dlg.addEventListener('mousedown', (e) => { downOnBackdrop = e.target === dlg; });
+dlg.addEventListener('click', (e) => {
+  if (e.target === dlg && downOnBackdrop) closeDialog();
+});
+dlg.addEventListener('close', () => { dlg.innerHTML = ''; });
+
+// Keep "now" current on the screens that show it, without disturbing typing.
+setInterval(() => {
+  if (dlg.open || !['today', 'week'].includes(routeName())) return;
+  const a = document.activeElement;
+  if (a && main.contains(a) && a.matches('input, select, textarea')) return;
+  if (`${todayKey()} ${nowMinutes()}` !== stamp) render();
+}, 30000);
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && !dlg.open) render();
+});
+
+window.addEventListener('hashchange', render);
+setRenderer(render);
+subscribe(render);
+
+load()
+  .then(() => {
+    render();
+    navigator.storage?.persist?.().catch(() => {});
+  })
+  .catch((err) => {
+    main.innerHTML = `<section class="page"><h1>Bearings couldn't open its storage</h1>
+      <p class="lede">${esc(err?.message || String(err))}</p>
+      <p>Private browsing windows can block storage. Try a normal window.</p></section>`;
+  });
+
+// Lets Bearings open offline and install to the home screen (needs https or localhost).
+if ('serviceWorker' in navigator && window.isSecureContext) {
+  navigator.serviceWorker.register('sw.js').catch(() => {});
+}

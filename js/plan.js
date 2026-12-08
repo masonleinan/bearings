@@ -1,0 +1,165 @@
+// What happens when: events and scheduled tasks on a day, missed tasks,
+// free time, and where a task can go next. Pure functions over { events, tasks }.
+
+import { addDays, ceilTo, diffDays, weekday } from './dates.js';
+import { checkPlacement, deadlineState } from './timing.js';
+
+const live = (r) => !r.deleted;
+
+export function eventOccurrences(events, date) {
+  const out = [];
+  for (const ev of events) {
+    if (!live(ev)) continue;
+    const weekly = ev.repeat === 'weekly';
+    const on = weekly
+      ? (ev.days || []).includes(weekday(date)) && diffDays(ev.startDate, date) >= 0
+      : ev.date === date;
+    if (!on) continue;
+    const ex = weekly ? ev.exceptions?.[date] : null;
+    if (ex?.cancelled) continue;
+    out.push({
+      kind: 'event',
+      id: ev.id,
+      ref: ev,
+      date,
+      title: ex?.title ?? ev.title,
+      categoryId: ex && 'categoryId' in ex ? ex.categoryId : ev.categoryId ?? null,
+      start: ex?.start ?? ev.start,
+      end: ex?.end ?? ev.end,
+      recurring: weekly,
+    });
+  }
+  return out;
+}
+
+export function scheduledTasks(tasks, date) {
+  return tasks
+    .filter((t) => live(t) && t.scheduled && t.scheduled.date === date)
+    .map((t) => ({
+      kind: 'task',
+      id: t.id,
+      ref: t,
+      date,
+      title: t.title,
+      categoryId: t.categoryId ?? null,
+      start: t.scheduled.start,
+      end: t.scheduled.start + (t.minutes || 30),
+      done: !!t.doneAt,
+    }));
+}
+
+export function itemsOn(state, date) {
+  return [...eventOccurrences(state.events, date), ...scheduledTasks(state.tasks, date)]
+    .sort((a, b) => a.start - b.start || a.end - b.end);
+}
+
+export function isMissed(task, today, nowMin) {
+  if (!live(task) || task.doneAt || !task.scheduled) return false;
+  const daysAgo = diffDays(task.scheduled.date, today);
+  if (daysAgo > 0) return true;
+  if (daysAgo < 0) return false;
+  return task.scheduled.start + (task.minutes || 30) <= nowMin;
+}
+
+export const toBeScheduled = (tasks) => tasks.filter((t) => live(t) && !t.doneAt && !t.scheduled);
+
+// Everything that takes up time on `date`, except finished tasks and the task being moved.
+export function busyOn(state, date, exceptTaskId) {
+  return itemsOn(state, date).filter((i) => !(i.kind === 'task' && (i.id === exceptTaskId || i.done)));
+}
+
+const overlaps = (busy, start, end) => busy.some((b) => start < b.end && end > b.start);
+
+export function findFreeSlot(state, task, date, fromMin, opts = {}) {
+  const len = task.minutes || 30;
+  const busy = busyOn(state, date, task.id);
+  const first = Math.max(ceilTo(fromMin), task.window ? task.window.start : 0);
+  const last = Math.min(opts.dayEnd ?? 22 * 60, task.window ? task.window.end : 24 * 60);
+  for (let s = first; s + len <= last; s += 15) {
+    if (overlaps(busy, s, s + len)) continue;
+    if (checkPlacement(task, date, s, opts).ok) return { date, start: s };
+  }
+  return null;
+}
+
+export function laterToday(state, task, today, nowMin) {
+  const overdue = deadlineState(task, today, nowMin) === 'overdue';
+  return findFreeSlot(state, task, today, nowMin + 1, { today, ignoreDeadline: overdue });
+}
+
+// The next day after today that has room, keeping the same start time when it's free.
+export function nextDaySlot(state, task, today, nowMin, maxDays = 14) {
+  const overdue = deadlineState(task, today, nowMin) === 'overdue';
+  const opts = { today, ignoreDeadline: overdue };
+  const len = task.minutes || 30;
+  const preferred = task.scheduled?.start ?? task.window?.start ?? 9 * 60;
+  for (let i = 1; i <= maxDays; i++) {
+    const date = addDays(today, i);
+    const busy = busyOn(state, date, task.id);
+    if (!overlaps(busy, preferred, preferred + len) && checkPlacement(task, date, preferred, opts).ok) {
+      return { date, start: preferred };
+    }
+    const slot = findFreeSlot(state, task, date, 8 * 60, opts);
+    if (slot) return slot;
+  }
+  return null;
+}
+
+function mergeRanges(ranges) {
+  const sorted = ranges.filter(([a, b]) => b > a).sort((x, y) => x[0] - y[0]);
+  const out = [];
+  for (const r of sorted) {
+    const last = out[out.length - 1];
+    if (last && r[0] <= last[1]) last[1] = Math.max(last[1], r[1]);
+    else out.push([...r]);
+  }
+  return out;
+}
+
+// Times on `date` where `task` can't be placed, for shading the week while dragging.
+export function blockedRanges(task, date, today, nowMin) {
+  const all = [[0, 1440]];
+  if (date < today) return all;
+  if (task.days?.length && task.days.length < 7 && !task.days.includes(weekday(date))) return all;
+  const overdue = deadlineState(task, today, nowMin) === 'overdue';
+  if (task.deadline && !overdue && date > task.deadline.date) return all;
+  const ranges = [];
+  if (date === today) ranges.push([0, nowMin]);
+  if (task.window) ranges.push([0, task.window.start], [task.window.end, 1440]);
+  if (task.deadline && !overdue && date === task.deadline.date) ranges.push([task.deadline.min ?? 1440, 1440]);
+  return mergeRanges(ranges);
+}
+
+// Side-by-side lanes for overlapping items in a day column.
+export function layoutLanes(items) {
+  const sorted = [...items].sort((a, b) => a.start - b.start || b.end - a.end);
+  const out = [];
+  let cluster = [];
+  let clusterEnd = -Infinity;
+  const flush = () => {
+    const laneEnds = [];
+    for (const it of cluster) {
+      let lane = laneEnds.findIndex((end) => end <= it.start);
+      if (lane === -1) {
+        lane = laneEnds.length;
+        laneEnds.push(it.end);
+      } else {
+        laneEnds[lane] = it.end;
+      }
+      it.lane = lane;
+    }
+    for (const it of cluster) it.lanes = laneEnds.length;
+    out.push(...cluster);
+    cluster = [];
+  };
+  for (const item of sorted) {
+    if (cluster.length && item.start >= clusterEnd) {
+      flush();
+      clusterEnd = -Infinity;
+    }
+    cluster.push({ ...item });
+    clusterEnd = Math.max(clusterEnd, item.end);
+  }
+  if (cluster.length) flush();
+  return out;
+}
