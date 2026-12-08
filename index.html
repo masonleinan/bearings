@@ -2,6 +2,8 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; manifest-src 'self'; worker-src 'self'; frame-src 'none'">
+  <meta name="referrer" content="no-referrer">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#EEF2F5" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#0F1722" media="(prefers-color-scheme: dark)">
@@ -28,6 +30,7 @@
       <a class="nav" data-nav="week" data-icon="calendar" href="#week"><span>Week</span></a>
       <a class="nav" data-nav="tasks" data-icon="list" href="#tasks"><span>Tasks</span></a>
       <a class="nav" data-nav="categories" data-icon="tag" href="#categories"><span>Categories</span></a>
+      <a class="nav nav-settings" data-nav="settings" data-icon="gear" href="#settings"><span>Settings</span></a>
     </nav>
     <main id="view" tabindex="-1"></main>
   </div>

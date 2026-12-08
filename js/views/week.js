@@ -42,7 +42,7 @@ function block(it, ctx) {
     .join(' ');
   const label = `${it.title}, ${fmtRange(it.start, it.end)}${missed ? ', missed' : ''}${done ? ', done' : ''}`;
   return `<div class="${cls}" role="button" tabindex="0" data-action="open-block"
-    data-drag="${it.kind}" data-id="${it.id}" data-date="${it.date}" data-start="${it.start}" data-end="${it.end}"
+    data-drag="${it.kind}" data-id="${esc(it.id)}" data-date="${esc(it.date)}" data-start="${esc(it.start)}" data-end="${esc(it.end)}"
     aria-label="${esc(label)}" title="${esc(label)}"
     style="--bg:${c.bg};--fg:${c.fg};top:${(it.start / 60) * H + 1}px;height:${height}px;left:calc(${it.lane * w}% + 2px);width:calc(${w}% - 4px)">
     <span class="blk-title">${isTask ? `<span class="blk-dot" aria-hidden="true"></span>` : ''}${esc(it.title)}</span>

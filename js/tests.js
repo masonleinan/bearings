@@ -1,4 +1,4 @@
-// Checks for the date, timing and planning logic. Open tests.html to run them.
+// Checks for the date, timing, planning and encryption logic. Open tests.html to run them.
 // Uses fixed dates: 2026-12-07 is a Monday.
 
 import { fmtTime, fmtDay, dayWord, addDays, startOfWeek, diffDays, weekday } from './dates.js';
@@ -6,6 +6,7 @@ import { daysLabel, timingLabel, checkPlacement, deadlineState } from './timing.
 import {
   eventOccurrences, isMissed, findFreeSlot, laterToday, nextDaySlot, layoutLanes, blockedRanges, toBeScheduled,
 } from './plan.js';
+import * as cx from './crypto.js';
 
 const results = [];
 function eq(name, actual, expected) {
@@ -103,7 +104,57 @@ eq('blocked wrong day', blockedRanges(task({ days: [2, 4] }), MON, MON, 0), [[0,
 eq('blocked after deadline day', blockedRanges(task({ deadline: { date: MON, min: null } }), '2026-12-08', MON, 0), [[0, 1440]]);
 eq('blocked past day', blockedRanges(task(), '2026-12-06', MON, 0), [[0, 1440]]);
 
+// Encryption
+const throws = async (fn) => {
+  try {
+    await fn();
+    return false;
+  } catch {
+    return true;
+  }
+};
+
+async function cryptoChecks() {
+  const bytes = cx.randomBytes(20);
+  const code = cx.formatRecovery(bytes);
+  eq('recovery key shape', /^([0-9A-Z]{4}-){7}[0-9A-Z]{4}$/.test(code), true);
+  eq('recovery key round trip', Array.from(cx.parseRecovery(code)), Array.from(bytes));
+  eq('recovery key forgives case and spaces', Array.from(cx.parseRecovery(code.toLowerCase().replace(/-/g, ' '))), Array.from(bytes));
+  eq('recovery key reads O as 0 and L as 1', Array.from(cx.parseRecovery('O'.repeat(31) + 'L')), Array.from(cx.parseRecovery('0'.repeat(31) + '1')));
+  eq('recovery key too short', cx.parseRecovery('ABCD-EFGH'), null);
+  eq('recovery key bad letter', cx.parseRecovery('U'.repeat(32)), null);
+
+  const key = await cx.newMasterKey();
+  const other = await cx.newMasterKey();
+  const rec = { id: 'a1', title: 'Pay rent' };
+  const box = await cx.seal(key, 'tasks', rec);
+  eq('sealed record keeps only its id in the clear', Object.keys(box).sort(), ['ct', 'id', 'iv']);
+  eq('sealed record hides the title', atob(box.ct).includes('Pay rent'), false);
+  eq('two seals differ', (await cx.seal(key, 'tasks', rec)).ct !== box.ct, true);
+  eq('open round trip', await cx.open(key, 'tasks', box), rec);
+  eq('wrong key fails', await throws(() => cx.open(other, 'tasks', box)), true);
+  eq('wrong store fails', await throws(() => cx.open(key, 'events', box)), true);
+  eq('swapped id fails', await throws(() => cx.open(key, 'tasks', { ...box, id: 'a2' })), true);
+  eq('changed byte fails', await throws(() => cx.open(key, 'tasks', { ...box, ct: (box.ct[0] === 'A' ? 'B' : 'A') + box.ct.slice(1) })), true);
+
+  const salt = cx.randomBytes(16);
+  const wrapped = await cx.wrap(key, await cx.passphraseKey('correct horse battery', salt, 1000));
+  const back = await cx.unwrap(wrapped, await cx.passphraseKey('correct horse battery', salt, 1000));
+  eq('passphrase unwraps the key', await cx.open(back, 'tasks', box), rec);
+  eq('wrong passphrase fails', await throws(async () => cx.unwrap(wrapped, await cx.passphraseKey('correct horse battery!', salt, 1000))), true);
+  eq('passphrase forms are treated alike', await throws(async () => {
+    const w = await cx.wrap(key, await cx.passphraseKey('café time', salt, 1000));
+    await cx.unwrap(w, await cx.passphraseKey('café time', salt, 1000));
+  }), false);
+
+  const secret = cx.randomBytes(32);
+  const byRecovery = await cx.wrap(key, await cx.secretKey(secret, 'recovery'));
+  eq('recovery secret unwraps the key', await cx.open(await cx.unwrap(byRecovery, await cx.secretKey(secret, 'recovery')), 'tasks', box), rec);
+  eq('same secret for another purpose fails', await throws(async () => cx.unwrap(byRecovery, await cx.secretKey(secret, 'device'))), true);
+}
+
 // Report
+await cryptoChecks().catch((err) => results.push({ name: 'encryption checks ran', ok: false, a: String(err), e: 'no error' }));
 const failed = results.filter((r) => !r.ok);
 document.title = failed.length ? `FAIL ${failed.length} of ${results.length}` : `PASS ${results.length}`;
 document.getElementById('summary').textContent = failed.length

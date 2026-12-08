@@ -12,7 +12,7 @@ const lengthLabel = (m) => (m < 60 ? `${m} minutes` : m === 60 ? '1 hour' : `${m
 
 function categoryChips(selected) {
   const chip = (id, label, c) =>
-    `<label class="cat-chip" style="--bg:${c.bg};--fg:${c.fg}"><input type="radio" name="categoryId" value="${id}" ${String(selected ?? '') === id ? 'checked' : ''}><span>${esc(label)}</span></label>`;
+    `<label class="cat-chip" style="--bg:${c.bg};--fg:${c.fg}"><input type="radio" name="categoryId" value="${esc(id)}" ${String(selected ?? '') === id ? 'checked' : ''}><span>${esc(label)}</span></label>`;
   return live('categories').map((c) => chip(c.id, c.name, colorOf(c))).join('') + chip('', 'None', colorOf(null));
 }
 
@@ -146,7 +146,7 @@ export function openTaskEditor(task, preset = {}) {
         <span>and</span>
         <input type="time" name="wEnd" step="900" value="${t.window ? timeValue(t.window.end) : ''}" aria-label="Window end"></label>
       <label class="opt"><input type="checkbox" name="hasDeadline" ${t.deadline ? 'checked' : ''}><span>Due by</span>
-        <input type="date" name="dDate" value="${t.deadline?.date || ''}" aria-label="Due date">
+        <input type="date" name="dDate" value="${esc(t.deadline?.date)}" aria-label="Due date">
         <input type="time" name="dTime" step="900" value="${t.deadline?.min != null ? timeValue(t.deadline.min) : ''}" aria-label="Due time, optional"></label>
       <label class="opt"><input type="checkbox" name="untilDone" ${t.untilDone ? 'checked' : ''}><span>Until done</span>
         <small>Shows up every day until you check it off</small></label>
@@ -158,7 +158,7 @@ export function openTaskEditor(task, preset = {}) {
       <legend class="label">Schedule</legend>
       <label class="opt"><input type="radio" name="sched" value="later" ${t.scheduled ? '' : 'checked'}><span>Leave in To be scheduled</span></label>
       <label class="opt"><input type="radio" name="sched" value="set" ${t.scheduled ? 'checked' : ''}><span>On</span>
-        <input type="date" name="sDate" value="${t.scheduled?.date || ''}" aria-label="Scheduled day">
+        <input type="date" name="sDate" value="${esc(t.scheduled?.date)}" aria-label="Scheduled day">
         <span>at</span>
         <input type="time" name="sTime" step="900" value="${t.scheduled ? timeValue(t.scheduled.start) : ''}" aria-label="Scheduled time"></label>
     </fieldset>
@@ -266,10 +266,10 @@ export function openEventEditor(ev, preset = {}) {
       </div>
     </fieldset>
     <label class="field field-inline" data-show="date"><span class="label">Date</span>
-      <input type="date" name="date" value="${occ || base.date || today}"></label>
+      <input type="date" name="date" value="${esc(occ || base.date || today)}"></label>
     <div class="field" data-show="weekly"><span class="label" id="edays">Days</span>
       <div class="day-chips" role="group" aria-labelledby="edays">${dayChips(base.days || [])}</div>
-      <label class="opt"><span>Starting</span><input type="date" name="startDate" value="${base.startDate || today}" aria-label="Starting date"></label></div>
+      <label class="opt"><span>Starting</span><input type="date" name="startDate" value="${esc(base.startDate || today)}" aria-label="Starting date"></label></div>
     <div class="field"><span class="label">Time</span>
       <div class="opt"><input type="time" name="start" step="900" value="${timeValue(v.start)}" aria-label="Start time"><span>to</span>
       <input type="time" name="end" step="900" value="${timeValue(v.end)}" aria-label="End time"></div></div>

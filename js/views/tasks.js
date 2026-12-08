@@ -14,7 +14,7 @@ function filterChips(cats) {
   const chip = (value, label, c) => {
     const on = filter === value;
     const style = c ? ` style="--bg:${c.bg};--fg:${c.fg}"` : '';
-    return `<button class="filter${c ? ' has-color' : ''}" data-action="task-filter" data-value="${value}" aria-pressed="${on}"${style}>${esc(label)}</button>`;
+    return `<button class="filter${c ? ' has-color' : ''}" data-action="task-filter" data-value="${esc(value)}" aria-pressed="${on}"${style}>${esc(label)}</button>`;
   };
   return `<div class="filters" role="group" aria-label="Show tasks in">
     ${chip('all', 'All')}
@@ -55,7 +55,7 @@ export function render(ctx) {
       <label class="sr-only" for="quick-input">New task</label>
       <input id="quick-input" name="title" placeholder="${cat ? `Add a task to ${esc(cat.name)}` : 'Add a task'}" maxlength="120">
       <button class="btn primary" type="submit">Add</button>
-      <button class="btn ghost" type="button" data-action="add-task" data-category="${cat ? cat.id : ''}">More options</button>
+      <button class="btn ghost" type="button" data-action="add-task" data-category="${esc(cat ? cat.id : '')}">More options</button>
     </form>
 
     ${filterChips(cats)}

@@ -14,15 +14,15 @@ function item(c) {
   return `<li class="cat-item">
     <span class="cat-sample" style="--bg:${col.bg};--fg:${col.fg}" aria-hidden="true"></span>
     <div class="cat-fields">
-      <label class="sr-only" for="cat-${c.id}">Category name</label>
-      <input id="cat-${c.id}" class="cat-name" value="${esc(c.name)}" maxlength="40" data-change="cat-name" data-id="${c.id}">
+      <label class="sr-only" for="cat-${esc(c.id)}">Category name</label>
+      <input id="cat-${esc(c.id)}" class="cat-name" value="${esc(c.name)}" maxlength="40" data-change="cat-name" data-id="${esc(c.id)}">
       <div class="swatches" role="radiogroup" aria-label="${esc(`Color for ${c.name}`)}">
         ${COLORS.map((k) => `<label class="swatch" style="--sw:${k.bg}" title="${k.name}">
-          <input type="radio" name="color-${c.id}" value="${k.id}" ${c.color === k.id ? 'checked' : ''} data-change="cat-color" data-id="${c.id}" aria-label="${k.name}"><span></span></label>`).join('')}
+          <input type="radio" name="color-${esc(c.id)}" value="${k.id}" ${c.color === k.id ? 'checked' : ''} data-change="cat-color" data-id="${esc(c.id)}" aria-label="${k.name}"><span></span></label>`).join('')}
       </div>
     </div>
     <span class="cat-count">${n ? plural(n, 'open task') : 'No open tasks'}</span>
-    <button class="btn ghost small danger" data-action="cat-delete" data-id="${c.id}" aria-label="${esc(`Delete ${c.name}`)}">Delete</button>
+    <button class="btn ghost small danger" data-action="cat-delete" data-id="${esc(c.id)}" aria-label="${esc(`Delete ${c.name}`)}">Delete</button>
   </li>`;
 }
 

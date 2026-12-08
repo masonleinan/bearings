@@ -1,17 +1,20 @@
-// Starts Bearings: loads saved data, draws the current screen, and redraws on change.
+// Starts Bearings: shows the lock screen until it's unlocked, then draws the current screen
+// and redraws on change. Locks itself after a stretch of not being used.
 
 import './common.js';
 import * as today from './views/today.js';
 import * as week from './views/week.js';
 import * as tasks from './views/tasks.js';
 import * as categories from './views/categories.js';
-import { load, subscribe } from './store.js';
+import * as settings from './views/settings.js';
+import * as gate from './views/lock.js';
+import { init, subscribe, getStatus, lock, state } from './store.js';
 import { esc, runAction, setRenderer, takePendingFocus, dialog, closeDialog } from './ui.js';
 import { icon } from './icons.js';
 import { todayKey, nowMinutes } from './dates.js';
 
-const VIEWS = { today, week, tasks, categories };
-const TITLES = { today: 'Today', week: 'Week', tasks: 'Tasks', categories: 'Categories' };
+const VIEWS = { today, week, tasks, categories, settings };
+const TITLES = { today: 'Today', week: 'Week', tasks: 'Tasks', categories: 'Categories', settings: 'Settings' };
 const main = document.getElementById('view');
 let current = null;
 let stamp = '';
@@ -36,7 +39,27 @@ function focusKey(el) {
   return sel;
 }
 
+function renderGate() {
+  if (dlg.open) closeDialog();
+  document.body.classList.add('gated');
+  main.innerHTML = gate.render();
+  gate.after(main);
+  document.title = 'Bearings';
+  current = 'gate';
+}
+
+let askedToPersist = false;
+
 function render() {
+  if (getStatus() === 'loading') return;
+  if (gate.active()) return renderGate();
+  if (current === 'gate') lastActive = Date.now(); // just unlocked
+  document.body.classList.remove('gated');
+  if (!askedToPersist) {
+    // Asks the browser not to clear Bearings' storage when space runs low.
+    askedToPersist = true;
+    navigator.storage?.persist?.().catch(() => {});
+  }
   if (week.isDragging()) return;
   const name = routeName();
   const changed = name !== current;
@@ -105,27 +128,42 @@ dlg.addEventListener('click', (e) => {
 });
 dlg.addEventListener('close', () => { dlg.innerHTML = ''; });
 
+/* ---------- Locking after a stretch of not using it ---------- */
+
+let lastActive = Date.now();
+for (const type of ['pointerdown', 'keydown', 'wheel', 'touchstart']) {
+  document.addEventListener(type, () => { lastActive = Date.now(); }, { capture: true, passive: true });
+}
+
+function lockIfIdle() {
+  if (getStatus() !== 'open') return false;
+  const minutes = Number(state.settings.lockAfter) || 15;
+  if (Date.now() - lastActive < minutes * 60000) return false;
+  closeDialog();
+  lock();
+  return true;
+}
+setInterval(lockIfIdle, 15000);
+
 // Keep "now" current on the screens that show it, without disturbing typing.
 setInterval(() => {
-  if (dlg.open || !['today', 'week'].includes(routeName())) return;
+  if (gate.active() || dlg.open || !['today', 'week'].includes(routeName())) return;
   const a = document.activeElement;
   if (a && main.contains(a) && a.matches('input, select, textarea')) return;
   if (`${todayKey()} ${nowMinutes()}` !== stamp) render();
 }, 30000);
 
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible' && !dlg.open) render();
+  if (document.visibilityState !== 'visible' || lockIfIdle()) return;
+  if (!gate.active() && !dlg.open) render();
 });
 
 window.addEventListener('hashchange', render);
 setRenderer(render);
 subscribe(render);
 
-load()
-  .then(() => {
-    render();
-    navigator.storage?.persist?.().catch(() => {});
-  })
+init()
+  .then(render)
   .catch((err) => {
     main.innerHTML = `<section class="page"><h1>Bearings couldn't open its storage</h1>
       <p class="lede">${esc(err?.message || String(err))}</p>

@@ -134,6 +134,7 @@ h2 {
 .btn.danger { color: var(--danger); }
 .btn.danger-solid { background: var(--danger); border-color: var(--danger); color: #fff; }
 .btn:disabled { opacity: .45; cursor: default; background: var(--paper-2); }
+.btn.primary:disabled { border-color: var(--contour-2); color: var(--ink); }
 
 /* ---------- Task and event rows ---------- */
 
@@ -456,6 +457,66 @@ dialog::backdrop { background: rgba(15, 23, 34, .45); }
 .spacer { flex: 1; }
 .confirm p { margin: 0; color: var(--ink-2); }
 
+/* ---------- Lock screen ---------- */
+
+body.gated .rail { display: none; }
+body.gated .app { grid-template-columns: minmax(0, 1fr); }
+body.gated main { display: grid; justify-items: center; align-content: start; padding: max(9vh, 32px) 20px 48px; }
+.gate { display: flex; flex-direction: column; gap: 14px; width: min(400px, 100%); }
+.gate-mark { display: block; margin-bottom: 6px; }
+.gate h1 { font-size: 1.65rem; }
+.gate .lede { margin: 0; }
+.gate .hint { margin: 0; }
+.gate-form { display: flex; flex-direction: column; gap: 14px; margin-top: 4px; }
+.gate input:not([type="checkbox"]) {
+  height: 46px; padding: 0 12px;
+  border: 1px solid var(--contour-2); border-radius: 10px;
+  background: var(--paper-2); font-size: 1rem;
+}
+.btn.wide { width: 100%; height: 46px; font-size: 1rem; }
+.gate-or { margin: 0; color: var(--ink-3); font-size: .88rem; text-align: center; }
+.gate-alt { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 4px 0 0; color: var(--ink-2); font-size: .92rem; }
+.gate-row { display: flex; flex-wrap: wrap; gap: 8px; }
+.link {
+  padding: 0; border: 0; background: none;
+  color: var(--ink); font-weight: 650; cursor: pointer;
+  text-decoration: underline; text-decoration-thickness: 1.5px; text-underline-offset: 3px;
+}
+.link:hover { color: var(--ink-hover); }
+/* A key people copy by hand, so every character has to be unmistakable. */
+.recovery-key {
+  margin: 4px 0 0; padding: 14px 16px;
+  border: 1px solid var(--contour-2); border-radius: 12px;
+  background: var(--paper-2);
+  font: 600 1.08rem/1.65 ui-monospace, "Cascadia Mono", Consolas, Menlo, monospace;
+  letter-spacing: .04em; overflow-wrap: anywhere;
+  -webkit-user-select: all; user-select: all;
+}
+.recovery-key span { white-space: nowrap; }
+
+/* ---------- Settings ---------- */
+
+.nav-settings { margin-top: auto; }
+.set-list { margin: 8px 0 0; padding: 0; list-style: none; border-top: 1px solid var(--contour); }
+.set-row {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px 20px;
+  padding: 14px 0; border-bottom: 1px solid var(--contour);
+}
+.set-text b { font-weight: 650; }
+.set-text p { margin: 2px 0 0; color: var(--ink-2); font-size: .9rem; }
+.set-control select {
+  height: 38px; padding: 0 10px;
+  border: 1px solid var(--contour-2); border-radius: 9px;
+  background: var(--paper-2);
+}
+.set-note { margin: 0 0 6px; color: var(--ink-2); }
+.set-note.is-warn {
+  padding: 10px 14px; border: 1px solid var(--marker); border-radius: 10px;
+  background: var(--paper-2); color: var(--ink);
+}
+.facts { display: flex; flex-direction: column; gap: 8px; max-width: 68ch; margin: 8px 0 0; padding-left: 20px; color: var(--ink-2); }
+.confirm-text { margin: 0; color: var(--ink-2); }
+
 /* ---------- Toast ---------- */
 
 #toast {
@@ -496,6 +557,9 @@ dialog::backdrop { background: rgba(15, 23, 34, .45); }
   .grid-head, .grid-scroll { min-width: 680px; }
   .cat-item { grid-template-columns: 36px minmax(0, 1fr) auto; }
   .cat-count { display: none; }
+  .nav-settings { margin-top: 0; }
+  .set-row { grid-template-columns: minmax(0, 1fr); }
+  body.gated main { padding-top: 32px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

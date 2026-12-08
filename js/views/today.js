@@ -20,7 +20,7 @@ function eventRow(item) {
   const repeat = !item.recurring ? 'One time' : days === 'Weekends' ? 'Weekends' : `Every ${days || 'day'}`;
   return `<div class="row is-event" style="--bg:${c.bg};--fg:${c.fg}">
     <span class="ev-mark" aria-hidden="true">${icon('calendar')}</span>
-    <button class="row-main" data-action="edit-event" data-id="${item.id}" data-date="${item.date}">
+    <button class="row-main" data-action="edit-event" data-id="${esc(item.id)}" data-date="${esc(item.date)}">
       <span class="row-title">${esc(item.title)}</span>
       <span class="row-sub">${esc(`${cat ? cat.name : 'No category'}, ${fmtRange(item.start, item.end)}`)}</span>
     </button>

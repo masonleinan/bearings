@@ -20,11 +20,11 @@ export function taskRow(task, ctx, opts = {}) {
   const sub = [cat ? cat.name : 'No category'];
   if (opts.time) sub.push(opts.time);
   else if (opts.showWhen && task.scheduled) sub.push(`${fmtDay(task.scheduled.date, ctx.today)} at ${fmtTime(task.scheduled.start)}`);
-  const drag = opts.draggable ? ` data-drag="task" data-id="${task.id}"` : '';
+  const drag = opts.draggable ? ` data-drag="task" data-id="${esc(task.id)}"` : '';
   const classes = ['row', done && 'is-done', opts.compact && 'compact'].filter(Boolean).join(' ');
   return `<div class="${classes}" style="--bg:${c.bg};--fg:${c.fg}"${drag}>
-    <button class="check" data-action="toggle-done" data-id="${task.id}" aria-pressed="${done}" aria-label="Done: ${esc(task.title)}">${icon('check')}</button>
-    <button class="row-main" data-action="edit-task" data-id="${task.id}">
+    <button class="check" data-action="toggle-done" data-id="${esc(task.id)}" aria-pressed="${done}" aria-label="Done: ${esc(task.title)}">${icon('check')}</button>
+    <button class="row-main" data-action="edit-task" data-id="${esc(task.id)}">
       <span class="row-title">${esc(task.title)}</span>
       <span class="row-sub">${esc(sub.join(', '))}</span>
     </button>
