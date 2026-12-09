@@ -3,8 +3,8 @@
 A personal tool for getting your bearings each day: what's happening now, what's next,
 and what still needs a time.
 
-Bearings runs entirely in the browser. Tasks and events are stored on the device you use
-it on; this site only serves the app. Sync, when it's turned on, keeps an encrypted copy on
+Bearings runs entirely in the browser. Tasks, events and money are stored on the device you
+use it on; this site only serves the app. Sync, when it's turned on, keeps an encrypted copy on
 your own sync server (`server/`) so your phone and laptop stay the same.
 
 Run it locally with `python tools/serve.py 5173`, then open http://localhost:5173.
@@ -12,6 +12,20 @@ That server also stands in for the sync server, so http://localhost:5173 and
 http://127.0.0.1:5173 can be linked like two devices. The checks are at `tests.html`;
 `tests.html?server` also checks the stand-in (restart serve.py first; it ends erased).
 Adding `?live` to a local address uses the real sync server instead of the stand-in.
+
+## Money
+
+Money reads the files banks let you download: CSV, and Quicken or OFX (`.qfx`, `.ofx`,
+`.qbo`). There's no bank connection, so it costs nothing and no one else holds a login.
+The file is read on the device and only each transaction's date, amount and description
+are kept; account numbers aren't stored. For a CSV you match its columns once, and Bearings
+remembers them for that bank's files. Transactions can also be added by hand.
+
+Downloads that overlap don't make duplicates. Each transaction gets an id made from what it
+is (the bank's own id in Quicken and OFX files, or the date, amount, description and its
+place among identical ones in a CSV), keyed with HMAC-SHA-256 so the id is the same on every
+device but the sync server can't work back from it. Something deleted stays deleted when
+the same file comes in again.
 
 ## How your data is protected
 

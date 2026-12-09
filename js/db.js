@@ -4,8 +4,10 @@
 // The sync store holds this device's own sync bookkeeping (not synced, nothing secret in it).
 
 const DB_NAME = 'bearings';
-const VERSION = 3;
-export const STORES = ['categories', 'tasks', 'events', 'settings'];
+const VERSION = 4;
+export const STORES = ['categories', 'tasks', 'events', 'settings', 'accounts', 'transactions'];
+// Backups made before a store existed don't have it.
+export const OPTIONAL = ['accounts', 'transactions'];
 const ALL = [...STORES, 'vault', 'sync'];
 
 let opening = null;

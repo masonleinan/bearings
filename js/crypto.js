@@ -144,6 +144,20 @@ export async function openLink(code, { iv, ct }) {
   return JSON.parse(dec.decode(pt));
 }
 
+/* ---------- Record ids from content ---------- */
+
+// A key for making record ids out of what a record is (HMAC-SHA-256, from the master key).
+export async function recordIdKey(masterKey) {
+  const raw = new Uint8Array(await subtle().exportKey('raw', masterKey));
+  return subtle().importKey('raw', await deriveBytes(raw, 'record-ids'), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+}
+
+// 128 bits of the keyed hash, as 22 url-safe characters.
+export async function recordId(idKey, text) {
+  const mac = await subtle().sign('HMAC', idKey, enc.encode(text));
+  return toB64url(new Uint8Array(mac).slice(0, 16));
+}
+
 /* ---------- Recovery key ---------- */
 
 // Crockford base32: no I, L, O or U, so it's hard to misread when typed back in.

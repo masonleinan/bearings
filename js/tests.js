@@ -1,4 +1,4 @@
-// Checks for the date, timing, planning, encryption and sync logic. Open tests.html to run them.
+// Checks for the date, timing, planning, money, encryption and sync logic. Open tests.html to run them.
 // Uses fixed dates: 2026-12-07 is a Monday.
 // tests.html?server also runs the sync server checks against the stand-in in tools/serve.py.
 // It needs a fresh stand-in (restart serve.py) and erases it at the end.
@@ -14,6 +14,10 @@ import { ruleOf, occursOn, nextOn, addUnits, describeRule, nextTask, monthChoice
 import { pick } from './merge.js';
 import { handle, MemoryDb, PAGE, LINK_TRIES } from '../server/core.js';
 import { LIVE_SYNC_URL } from './config.js';
+import {
+  parseMoney, fmtMoney, fmtSigned, parseDate, readCsv, findHeader, guessColumns, guessFromRows, csvItems, isOfx, readOfx,
+  idTexts, planImport, csvBalance, dateSpan,
+} from './money.js';
 
 const results = [];
 function eq(name, actual, expected) {
@@ -168,6 +172,89 @@ const throws = async (fn) => {
   }
 };
 
+// Money: amounts and dates as bank files write them
+eq('money plain', parseMoney('42.10'), 4210);
+eq('money with dollar sign and comma', parseMoney('$1,234.56'), 123456);
+eq('money negative', parseMoney('-12.34'), -1234);
+eq('money in parentheses', parseMoney('(12.34)'), -1234);
+eq('money trailing minus', parseMoney('12.34-'), -1234);
+eq('money true minus sign', parseMoney('−12.34'), -1234);
+eq('money DR and CR', [parseMoney('5.00 DR'), parseMoney('5.00 CR')], [-500, 500]);
+eq('money one decimal', parseMoney('7.5'), 750);
+eq('money not a number', [parseMoney('abc'), parseMoney(''), parseMoney('1.2.3')], [null, null, null]);
+eq('money rounding', parseMoney('0.1'), 10);
+eq('fmtMoney', [fmtMoney(123456), fmtMoney(-1234), fmtMoney(0)], ['$1,234.56', '−$12.34', '$0.00']);
+eq('fmtSigned', [fmtSigned(61200), fmtSigned(-4210)], ['+$612.00', '−$42.10']);
+eq('date ISO', parseDate('2026-12-08'), '2026-12-08');
+eq('date US', parseDate('12/08/2026'), '2026-12-08');
+eq('date US short', parseDate('12/8/26'), '2026-12-08');
+eq('date day first when it must be', parseDate('25/12/2026'), '2026-12-25');
+eq('date OFX', parseDate('20261208120000.000[-7:MST]'), '2026-12-08');
+eq('date with month name', [parseDate('Dec 8, 2026'), parseDate('8 Dec 2026'), parseDate('December 8 2026')], ['2026-12-08', '2026-12-08', '2026-12-08']);
+eq('date with time after it', parseDate('12/08/2026 10:30 AM'), '2026-12-08');
+eq('date not real', [parseDate('02/30/2026'), parseDate('13/13/2026'), parseDate('soon')], [null, null, null]);
+
+// Money: CSV files
+const csvA = '﻿Account: Checking ****1234\r\nExported 12/09/2026\r\n\r\n"Posting Date","Description","Amount","Balance"\r\n'
+  + '12/08/2026,"GROCERY OUTLET, BOISE",-42.10,"1,570.00"\r\n12/08/2026,COFFEE,-5.00,"1,612.10"\r\n'
+  + '12/07/2026,PAYROLL,612.00,"1,617.10"\r\nnot a date,odd,1.00,\r\n';
+const rowsA = readCsv(csvA);
+eq('csv skips the lines above the header', findHeader(rowsA), 2);
+eq('csv keeps commas inside quotes', rowsA[3][1], 'GROCERY OUTLET, BOISE');
+const mapA = guessColumns(rowsA[2]);
+eq('csv guesses columns', [mapA.date, mapA.desc, mapA.amount, mapA.balance, mapA.mode], [0, 1, 2, 3, 'amount']);
+const readA = csvItems(rowsA, 3, mapA);
+eq('csv items', readA.items.map((i) => [i.date, i.amount, i.description]), [
+  ['2026-12-08', -4210, 'GROCERY OUTLET, BOISE'], ['2026-12-08', -500, 'COFFEE'], ['2026-12-07', 61200, 'PAYROLL']]);
+eq('csv counts rows it can\'t read', readA.problems, [7]);
+eq('csv balance, newest first', csvBalance(readA.items), { amount: 157000, asOf: '2026-12-08' });
+eq('csv balance, oldest first', csvBalance([...readA.items].reverse()), { amount: 157000, asOf: '2026-12-08' });
+eq('csv date span', dateSpan(readA.items), { from: '2026-12-07', to: '2026-12-08' });
+const csvB = 'Date;Transaction;Debit Amount;Credit Amount\n2026-12-01;Rent;850,00;\n2026-12-02;Refund;;12.50\n';
+const rowsB = readCsv(csvB.replace('850,00', '850.00'));
+const mapB = guessColumns(rowsB[0]);
+eq('csv separated by semicolons', rowsB[1], ['2026-12-01', 'Rent', '850.00', '']);
+eq('csv money out and in columns', [mapB.mode, mapB.out, mapB.in, mapB.amount], ['split', 2, 3, -1]);
+eq('csv split amounts', csvItems(rowsB, 1, mapB).items.map((i) => i.amount), [-85000, 1250]);
+eq('csv card file with purchases positive', csvItems(rowsB, 1, { ...mapB, flip: true }).items.map((i) => i.amount), [85000, -1250]);
+eq('csv with no header', findHeader(readCsv('12/01/2026,Thing,-3.00\n')), -1);
+eq('csv with no header, guessed from the data', (({ date, desc, amount }) => [date, desc, amount])(guessFromRows(readCsv('Thing,12/01/2026,-3.00,123\n'))), [1, 0, 2]);
+
+// Money: OFX and QFX files (older SGML style, with unclosed tags)
+const ofx = `OFXHEADER:100\nDATA:OFXSGML\n\n<OFX><BANKMSGSRSV1><STMTTRNRS><STMTRS><CURDEF>USD<BANKACCTFROM><BANKID>123<ACCTID>987654321<ACCTTYPE>CHECKING</BANKACCTFROM>
+<BANKTRANLIST><DTSTART>20261201<DTEND>20261208
+<STMTTRN><TRNTYPE>DEBIT<DTPOSTED>20261208120000.000[-7:MST]<TRNAMT>-42.10<FITID>A1<NAME>GROCERY OUTLET<MEMO>POS PURCHASE</STMTTRN>
+<STMTTRN><TRNTYPE>CREDIT<DTPOSTED>20261207<TRNAMT>612.00<FITID>A2<NAME>PAYROLL &amp; CO</STMTTRN>
+</BANKTRANLIST><LEDGERBAL><BALAMT>1570.00<DTASOF>20261208</LEDGERBAL></STMTRS></STMTTRNRS></BANKMSGSRSV1></OFX>`;
+eq('ofx is recognized', [isOfx(ofx), isOfx(csvA)], [true, false]);
+const ofxSt = readOfx(ofx);
+eq('ofx one account', [ofxSt.length, ofxSt[0].account, ofxSt[0].card, ofxSt[0].kind], [1, '987654321', false, 'checking']);
+eq('ofx items', ofxSt[0].items.map((i) => [i.date, i.amount, i.description, i.fitid]), [
+  ['2026-12-08', -4210, 'GROCERY OUTLET POS PURCHASE', 'A1'], ['2026-12-07', 61200, 'PAYROLL & CO', 'A2']]);
+eq('ofx balance', ofxSt[0].balance, { amount: 157000, asOf: '2026-12-08' });
+eq('ofx card statement', readOfx('<OFX><CCSTMTRS><CCACCTFROM><ACCTID>4111</CCACCTFROM><STMTTRN><DTPOSTED>20261201<TRNAMT>-9.99<FITID>C1<NAME>Stream</STMTTRN></CCSTMTRS></OFX>')
+  .map((s) => [s.card, s.kind, s.account, s.items.length]), [[true, 'card', '4111', 1]]);
+
+// Money: what's new in a download that overlaps an earlier one
+const it = (date, amount, description, fitid) => ({ date, amount, description, fitid });
+eq('ids tell twin purchases apart', idTexts('acc', [it('2026-12-08', -500, 'Coffee'), it('2026-12-08', -500, 'COFFEE')], 'csv'),
+  ['acc|2026-12-08|-500|coffee|1', 'acc|2026-12-08|-500|coffee|2']);
+eq('ofx ids use the bank\'s id', idTexts('acc', [it('2026-12-08', -500, 'Coffee', 'F9')], 'ofx'), ['acc|ofx|F9']);
+const first = [it('2026-12-07', 61200, 'Pay'), it('2026-12-08', -500, 'Coffee')];
+const firstIds = ['i1', 'i2'];
+const had = first.map((x, i) => ({ ...x, id: firstIds[i] }));
+eq('import everything into an empty account', planImport(first, firstIds, []).add.length, 2);
+const second = [it('2026-12-08', -500, 'Coffee'), it('2026-12-08', -500, 'Coffee'), it('2026-12-09', -900, 'Gas')];
+eq('overlapping download adds only what\'s new', (() => {
+  const p = planImport(second, ['i2', 'i3', 'i4'], had);
+  return [p.add.map((x) => x.id), p.already];
+})(), [['i3', 'i4'], 1]);
+eq('a deleted transaction stays deleted', planImport(first, firstIds, [{ ...had[1], deleted: true }]).add.map((x) => x.id), ['i1']);
+eq('the same purchase from another kind of file', (() => {
+  const p = planImport([it('2026-12-08', -500, 'POS COFFEE', 'X1')], ['o1'], had);
+  return [p.add.length, p.already];
+})(), [0, 1]);
+
 async function cryptoChecks() {
   const bytes = cx.randomBytes(20);
   const code = cx.formatRecovery(bytes);
@@ -214,6 +301,18 @@ eq('merge: newer local is kept', pick({ updatedAt: 7 }, { updatedAt: 6 }), 'keep
 eq('merge: no time counts as oldest', pick({}, { updatedAt: 1 }), 'take');
 eq('merge: same copy', pick({ updatedAt: 5 }, { updatedAt: 5 }, 'abc', 'abc'), 'same');
 eq('merge: a tie ends the same on both devices', [pick({ updatedAt: 5 }, { updatedAt: 5 }, 'x', 'y'), pick({ updatedAt: 5 }, { updatedAt: 5 }, 'y', 'x')], ['take', 'keep']);
+
+async function idChecks() {
+  const key = await cx.newMasterKey();
+  const k1 = await cx.recordIdKey(key);
+  const k2 = await cx.recordIdKey(key);
+  const other = await cx.recordIdKey(await cx.newMasterKey());
+  const a = await cx.recordId(k1, 'acc|ofx|A1');
+  eq('record id is the same on every device', a, await cx.recordId(k2, 'acc|ofx|A1'));
+  eq('record id is short and url-safe', /^[A-Za-z0-9_-]{22}$/.test(a), true);
+  eq('record id differs for different things', a === (await cx.recordId(k1, 'acc|ofx|A2')), false);
+  eq('record id needs the key', a === (await cx.recordId(other, 'acc|ofx|A1')), false);
+}
 
 async function syncCryptoChecks() {
   const code = cx.newLinkCode();
@@ -318,6 +417,7 @@ async function sendToLive(route, body) {
 const ran = (name) => (err) => results.push({ name: `${name} ran`, ok: false, a: String(err?.stack || err), e: 'no error' });
 await cryptoChecks().catch(ran('encryption checks'));
 await syncCryptoChecks().catch(ran('sync encryption checks'));
+await idChecks().catch(ran('record id checks'));
 const memory = new MemoryDb();
 await serverChecks('server', (route, body, now, method) => sendTo(memory, route, body, now, method), { clock: true }).catch(ran('server checks'));
 // ?server also checks the stand-in; ?server=live the real server. Both have to be unclaimed

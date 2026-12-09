@@ -1,15 +1,15 @@
 // Keeps a copy of Bearings so it opens without a connection.
 // Always tries the network first, so updates show up as soon as you're online.
 
-const CACHE = 'bearings-v8';
+const CACHE = 'bearings-v9';
 const SHELL = [
   './', 'index.html', 'styles.css', 'manifest.webmanifest',
   'icon.svg', 'apple-touch-icon.png', 'icon-192.png', 'icon-512.png',
   'js/app.js', 'js/common.js', 'js/config.js', 'js/crypto.js', 'js/dates.js', 'js/db.js', 'js/editors.js', 'js/icons.js',
-  'js/merge.js', 'js/palette.js', 'js/plan.js', 'js/repeat.js', 'js/done.js', 'js/rows.js', 'js/store.js', 'js/sync.js',
+  'js/merge.js', 'js/money.js', 'js/palette.js', 'js/plan.js', 'js/repeat.js', 'js/done.js', 'js/rows.js', 'js/store.js', 'js/sync.js',
   'js/timing.js', 'js/ui.js', 'js/undo.js',
   'js/views/today.js', 'js/views/week.js', 'js/views/month.js', 'js/views/year.js', 'js/views/calendar.js',
-  'js/views/tasks.js', 'js/views/categories.js',
+  'js/views/tasks.js', 'js/views/money.js', 'js/views/categories.js',
   'js/views/lock.js', 'js/views/settings.js',
 ];
 

@@ -8,10 +8,13 @@ import { pick } from './merge.js';
 
 const defaultSettings = () => ({ id: 'settings', checkIn: 6 * 60, lockAfter: 15, lastBackupAt: null });
 
-export const state = { categories: [], tasks: [], events: [], settings: defaultSettings() };
+// Every store but settings is a list of records.
+const LISTS = db.STORES.filter((s) => s !== 'settings');
+export const state = { ...Object.fromEntries(LISTS.map((s) => [s, []])), settings: defaultSettings() };
 
 let vault = null; // the wrapped keys; readable, but useless without a passphrase, recovery key or device
 let masterKey = null; // present only while unlocked
+let idKey = null; // for record ids made from their content (stableId); present only while unlocked
 let status = 'loading'; // 'loading', 'setup', 'locked' or 'open'
 
 export const getStatus = () => status;
@@ -60,9 +63,8 @@ async function openWith(key) {
   const out = {};
   for (const [i, s] of db.STORES.entries()) out[s] = await Promise.all(lists[i].map((box) => cx.open(key, s, box)));
   masterKey = key;
-  state.categories = out.categories;
-  state.tasks = out.tasks;
-  state.events = out.events;
+  idKey = await cx.recordIdKey(key);
+  for (const s of LISTS) state[s] = out[s];
   if (out.settings[0]) {
     state.settings = { ...defaultSettings(), ...out.settings[0] };
   } else {
@@ -83,9 +85,8 @@ async function openWith(key) {
 export function lock() {
   if (status !== 'open') return;
   masterKey = null;
-  state.categories = [];
-  state.tasks = [];
-  state.events = [];
+  idKey = null;
+  for (const s of LISTS) state[s] = [];
   state.settings = defaultSettings();
   status = 'locked';
   emit();
@@ -247,6 +248,40 @@ export async function save(store, record, { quiet = false } = {}) {
   return rec;
 }
 
+// Saves many records of one store with one redraw and one disk write.
+export async function saveMany(store, records) {
+  if (!masterKey) throw new Problem('Bearings is locked.');
+  const key = masterKey;
+  const now = Date.now();
+  const list = state[store];
+  const saved = records.map((record) => {
+    const rec = { ...record, id: record.id || uid(), createdAt: record.createdAt || now, updatedAt: now };
+    const i = list.findIndex((x) => x.id === rec.id);
+    const k = `${store}:${rec.id}`;
+    if (recording && !recording.has(k)) recording.set(k, { store, id: rec.id, prev: i >= 0 ? list[i] : null });
+    if (i >= 0) list[i] = rec;
+    else list.push(rec);
+    return rec;
+  });
+  if (!saved.length) return saved;
+  emit();
+  const next = writing.then(async () => {
+    const boxes = await Promise.all(saved.map((rec) => cx.seal(key, store, rec)));
+    await db.writeAll({ [store]: { put: boxes } });
+    for (const rec of saved) hooks.write?.(store, rec.id);
+  });
+  writing = next.catch(() => {});
+  await next;
+  return saved;
+}
+
+// An id made from what a record is, so the same bank transaction gets the same id on every
+// device and every import. It's a keyed hash: the sync server can't work back to the details.
+export async function stableId(prefix, text) {
+  if (!idKey) throw new Problem('Bearings is locked.');
+  return `${prefix}-${await cx.recordId(idKey, text)}`;
+}
+
 export async function saveSettings(patch) {
   if (!masterKey) throw new Problem('Bearings is locked.');
   state.settings = { ...state.settings, ...patch, updatedAt: Date.now() };
@@ -284,11 +319,13 @@ export async function revert(changes) {
   if (changes.some((c) => findIn(c)?.updatedAt !== c.after)) {
     throw new Problem("That has changed since, so it can't be undone.");
   }
+  const byStore = {};
   for (const c of changes) {
     const now = findIn(c);
-    if (c.prev) await save(c.store, c.prev, { quiet: true });
-    else if (now) await save(c.store, { ...now, deleted: true }, { quiet: true });
+    const back = c.prev || (now ? { ...now, deleted: true } : null);
+    if (back) (byStore[c.store] ||= []).push(back);
   }
+  for (const [store, recs] of Object.entries(byStore)) await saveMany(store, recs);
   emit();
 }
 
@@ -327,8 +364,9 @@ export function readBackup(text) {
   }
   const ok =
     b?.app === 'bearings' && b.kind === 'backup' && b.version === 1 && isVault(b.vault) &&
-    db.STORES.every((s) => Array.isArray(b.data?.[s]) && b.data[s].every(isBox));
+    db.STORES.every((s) => (db.OPTIONAL.includes(s) && b.data?.[s] === undefined) || (Array.isArray(b.data?.[s]) && b.data[s].every(isBox)));
   if (!ok) throw new Problem("That file isn't a Bearings backup, or it's damaged.");
+  for (const s of db.OPTIONAL) b.data[s] ||= [];
   return b;
 }
 
@@ -374,7 +412,7 @@ export function vaultForLink() {
 // Every record on this device, as "store:id".
 export function allKeys() {
   const keys = [];
-  for (const s of ['categories', 'tasks', 'events']) for (const r of state[s]) keys.push(`${s}:${r.id}`);
+  for (const s of LISTS) for (const r of state[s]) keys.push(`${s}:${r.id}`);
   keys.push('settings:settings');
   return keys;
 }
