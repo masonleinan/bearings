@@ -13,6 +13,7 @@ import * as cx from './crypto.js';
 import { ruleOf, occursOn, nextOn, addUnits, describeRule, nextTask, monthChoices } from './repeat.js';
 import { pick } from './merge.js';
 import { handle, MemoryDb, PAGE, LINK_TRIES } from '../server/core.js';
+import { LIVE_SYNC_URL } from './config.js';
 
 const results = [];
 function eq(name, actual, expected) {
@@ -308,13 +309,22 @@ async function sendToStandIn(route, body) {
   return { status: res.status, body: await res.json() };
 }
 
+async function sendToLive(route, body) {
+  const res = await fetch(`${LIVE_SYNC_URL}/${route}`, { method: 'POST', body: JSON.stringify(body), credentials: 'omit', cache: 'no-store' });
+  return { status: res.status, body: await res.json() };
+}
+
 // Report
 const ran = (name) => (err) => results.push({ name: `${name} ran`, ok: false, a: String(err?.stack || err), e: 'no error' });
 await cryptoChecks().catch(ran('encryption checks'));
 await syncCryptoChecks().catch(ran('sync encryption checks'));
 const memory = new MemoryDb();
 await serverChecks('server', (route, body, now, method) => sendTo(memory, route, body, now, method), { clock: true }).catch(ran('server checks'));
-if (new URLSearchParams(location.search).has('server')) await serverChecks('stand-in', sendToStandIn).catch(ran('stand-in checks'));
+// ?server also checks the stand-in; ?server=live the real server. Both have to be unclaimed
+// (nobody using them yet), and both end erased.
+const target = new URLSearchParams(location.search).get('server');
+if (target === 'live') await serverChecks('live server', sendToLive).catch(ran('live server checks'));
+else if (target !== null) await serverChecks('stand-in', sendToStandIn).catch(ran('stand-in checks'));
 const failed = results.filter((r) => !r.ok);
 document.title = failed.length ? `FAIL ${failed.length} of ${results.length}` : `PASS ${results.length}`;
 document.getElementById('summary').textContent = failed.length

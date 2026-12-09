@@ -11,6 +11,7 @@ Run it locally with `python tools/serve.py 5173`, then open http://localhost:517
 That server also stands in for the sync server, so http://localhost:5173 and
 http://127.0.0.1:5173 can be linked like two devices. The checks are at `tests.html`;
 `tests.html?server` also checks the stand-in (restart serve.py first; it ends erased).
+Adding `?live` to a local address uses the real sync server instead of the stand-in.
 
 ## How your data is protected
 
@@ -39,6 +40,7 @@ http://127.0.0.1:5173 can be linked like two devices. The checks are at `tests.h
 `server/` is a Cloudflare Worker with one Durable Object holding the encrypted records in
 SQLite, on Cloudflare's free plan. Cloudflare deploys it from this repository (Workers Builds,
 root directory `server`). `server/core.js` is what it does; `tools/sync_standin.py` is a
-Python copy of it for local use, and the two have to stay in step. The live site only offers
-sync once `SYNC_URL` in `js/config.js` and `connect-src` in `index.html` name the server.
+Python copy of it for local use, and the two have to stay in step. Its address is in
+`js/config.js` and in `connect-src` in `index.html`. `tests.html?server=live` checks it, but
+only while no Bearings uses it yet: it claims the server and then erases it.
 
