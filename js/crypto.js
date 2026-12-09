@@ -86,6 +86,64 @@ export async function open(masterKey, store, box) {
   return record;
 }
 
+/* ---------- Sync ---------- */
+
+// Raw bytes from a secret, for a given purpose (HKDF-SHA-256).
+export async function deriveBytes(bytes, purpose, length = 32) {
+  const base = await subtle().importKey('raw', bytes, 'HKDF', false, ['deriveBits']);
+  const bits = await subtle().deriveBits(
+    { name: 'HKDF', hash: 'SHA-256', salt: enc.encode('bearings'), info: enc.encode(purpose) }, base, length * 8,
+  );
+  return new Uint8Array(bits);
+}
+
+export const toB64url = (buf) => toB64(buf).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+
+// The token that proves to the sync server this is the Bearings that claimed it.
+// It comes from the master key, so every linked device has the same one and none is stored.
+export async function syncToken(masterKey) {
+  const raw = new Uint8Array(await subtle().exportKey('raw', masterKey));
+  return toB64url(await deriveBytes(raw, 'sync-token'));
+}
+
+// A link code: 10 characters, good once for a few minutes, for adding a device.
+// The new device gets Bearings' wrapped keys with it, which still need the passphrase
+// or recovery key. The server only sees a hash of a proof made from the code.
+const LINK_LENGTH = 10;
+
+export function newLinkCode() {
+  // 256 is a multiple of 32, so each character is equally likely.
+  const chars = Array.from(randomBytes(LINK_LENGTH), (b) => B32[b & 31]).join('');
+  return `${chars.slice(0, 5)}-${chars.slice(5)}`;
+}
+
+export function parseLinkCode(text) {
+  const clean = String(text).toUpperCase().replace(/[\s-]/g, '').replace(/O/g, '0').replace(/[IL]/g, '1');
+  return new RegExp(`^[0-9A-HJKMNP-TV-Z]{${LINK_LENGTH}}$`).test(clean) ? clean : null;
+}
+
+const linkKey = async (code) =>
+  subtle().importKey('raw', await deriveBytes(enc.encode(code), 'link-key'), 'AES-GCM', false, ['encrypt', 'decrypt']);
+
+export async function linkProof(code) {
+  return toB64url(await deriveBytes(enc.encode(code), 'link-proof'));
+}
+
+export async function sealLink(code, value) {
+  const iv = randomBytes(12);
+  const ct = await subtle().encrypt(
+    { name: 'AES-GCM', iv, additionalData: enc.encode('bearings-link') }, await linkKey(code), enc.encode(JSON.stringify(value)),
+  );
+  return { proof: await linkProof(code), iv: toB64(iv), ct: toB64(ct) };
+}
+
+export async function openLink(code, { iv, ct }) {
+  const pt = await subtle().decrypt(
+    { name: 'AES-GCM', iv: fromB64(iv), additionalData: enc.encode('bearings-link') }, await linkKey(code), fromB64(ct),
+  );
+  return JSON.parse(dec.decode(pt));
+}
+
 /* ---------- Recovery key ---------- */
 
 // Crockford base32: no I, L, O or U, so it's hard to misread when typed back in.

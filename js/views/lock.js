@@ -1,5 +1,5 @@
-// The gate in front of Bearings: first-time setup, the lock screen, and restoring a backup
-// onto a new device. Nothing behind it shows until Bearings is unlocked.
+// The gate in front of Bearings: first-time setup, the lock screen, and setting up a new device
+// from a backup or by linking it to another device. Nothing behind it shows until Bearings is unlocked.
 
 import {
   getStatus, deviceUnlockOn, setUp, unlockWithPassphrase, unlockWithRecovery, unlockWithDevice,
@@ -9,10 +9,12 @@ import { deviceName, deviceUnlockPossible } from '../crypto.js';
 import { esc, onAction, rerender, toast, saveFile, readFile, errorText, busy, setError } from '../ui.js';
 import { icon } from '../icons.js';
 import { fmtLong, toKey } from '../dates.js';
+import * as sync from '../sync.js';
 
 export const MIN_PASSPHRASE = 12;
 
-let step = null; // during setup: 'recovery', 'device' or 'reset'; restore: 'restore'
+let step = null; // during setup: 'recovery', 'device' or 'reset'; restore: 'restore'; linking: 'link'
+let linkDraft = ''; // the link code typed so far, kept when switching to the recovery key
 let recoveryCode = '';
 let useRecovery = false; // lock screen: recovery key instead of passphrase
 let backup = null; // a backup chosen on the setup screen
@@ -40,6 +42,7 @@ function setupScreen() {
       <p class="form-error" role="alert"></p>
       <button class="btn primary wide" type="submit">Continue</button>
     </form>
+    ${sync.available() ? '<p class="gate-alt">Using Bearings on another device? <button class="link" data-action="gate-link-start">Link this device</button></p>' : ''}
     <p class="gate-alt">Moving from another device? <button class="link" data-action="gate-restore-pick">Restore from a backup</button></p>
     <input type="file" id="gate-file" accept=".json,application/json" hidden data-change="gate-restore-file">
   </section>`;
@@ -117,6 +120,27 @@ function restoreScreen() {
   </section>`;
 }
 
+function linkScreen() {
+  return `<section class="gate">
+    ${mark}
+    <h1>Link this device</h1>
+    <p class="lede">On the device that has Bearings, go to Settings, then Sync, and choose Link a device. Type the code it shows, then the ${useRecovery ? 'recovery key' : 'passphrase'} you use there.</p>
+    <form class="gate-form" data-form="gate-link" novalidate>
+      <label class="field"><span class="label">Link code</span>
+        <input id="gate-link-code" name="gate-link-code" value="${esc(linkDraft)}" autocomplete="off" autocapitalize="characters" spellcheck="false" ${linkDraft ? '' : 'data-autofocus'}></label>
+      ${useRecovery
+        ? `<label class="field"><span class="label">Recovery key</span><input id="gate-code" name="gate-code" autocomplete="off" autocapitalize="characters" spellcheck="false" ${linkDraft ? 'data-autofocus' : ''}></label>`
+        : `<label class="field"><span class="label">Passphrase</span><input type="password" id="gate-pass" name="gate-pass" autocomplete="current-password" autocapitalize="off" spellcheck="false" ${linkDraft ? 'data-autofocus' : ''}></label>`}
+      <p class="form-error" role="alert"></p>
+      <button class="btn primary wide" type="submit">Link</button>
+    </form>
+    <p class="gate-alt">
+      <button class="link" data-action="gate-mode">${useRecovery ? 'Use the passphrase instead' : 'Use the recovery key instead'}</button>
+      <button class="link" data-action="gate-link-cancel">Cancel</button>
+    </p>
+  </section>`;
+}
+
 function lockScreen() {
   const device = deviceUnlockOn();
   return `<section class="gate">
@@ -138,6 +162,7 @@ function lockScreen() {
 
 export function render() {
   const open = getStatus() === 'open';
+  if (step === 'link') return linkScreen();
   if (open && step === 'recovery') return recoveryScreen();
   if (open && step === 'device') return deviceScreen();
   if (open && step === 'reset') return resetScreen();
@@ -235,6 +260,8 @@ onAction('gate-device-skip', () => {
 /* ---------- Unlocking ---------- */
 
 onAction('gate-mode', () => {
+  const code = document.getElementById('gate-link-code');
+  if (code) linkDraft = code.value;
   useRecovery = !useRecovery;
   rerender();
   document.querySelector('.gate input')?.focus();
@@ -316,4 +343,41 @@ onAction('gate-restore-cancel', () => {
   step = null;
   useRecovery = false;
   rerender();
+});
+
+/* ---------- Linking to another device ---------- */
+
+onAction('gate-link-start', () => {
+  step = 'link';
+  useRecovery = false;
+  linkDraft = '';
+  rerender();
+});
+
+onAction('gate-link-cancel', () => {
+  step = null;
+  useRecovery = false;
+  linkDraft = '';
+  rerender();
+});
+
+onAction('form:gate-link', async (form) => {
+  const code = form.elements['gate-link-code'].value;
+  const recovery = useRecovery;
+  const value = recovery ? form.elements['gate-code'].value : form.elements['gate-pass'].value;
+  if (!code.trim()) return setError(form, 'Type the code from your other device.');
+  if (!value.trim()) return setError(form, recovery ? 'Enter your recovery key.' : 'Enter your passphrase.');
+  linkDraft = code;
+  const ok = await busy(form, 'Linking...', () => sync.linkThisDevice(code, recovery ? { recovery: value } : { passphrase: value }));
+  if (!ok) return;
+  linkDraft = '';
+  useRecovery = false;
+  toast('This device is linked');
+  if (recovery) {
+    // Same as unlocking with the recovery key: offer a new passphrase for this device.
+    step = 'reset';
+    rerender();
+  } else {
+    await afterKeySaved();
+  }
 });

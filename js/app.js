@@ -11,6 +11,7 @@ import * as categories from './views/categories.js';
 import * as settings from './views/settings.js';
 import * as gate from './views/lock.js';
 import { init, subscribe, getStatus, lock, state } from './store.js';
+import * as sync from './sync.js';
 import { esc, runAction, setRenderer, takePendingFocus, dialog, closeDialog } from './ui.js';
 import { icon } from './icons.js';
 import { todayKey, nowMinutes } from './dates.js';
@@ -167,6 +168,18 @@ window.addEventListener('hashchange', render);
 setRenderer(render);
 subscribe(render);
 
+// Settings shows how sync is going. Redraw it when that changes, unless something there is in use.
+let syncText = '';
+sync.subscribe(() => {
+  if (routeName() !== 'settings' || gate.active() || dlg.open) return;
+  const text = sync.describe();
+  if (text === syncText) return;
+  syncText = text;
+  const a = document.activeElement;
+  if (a && main.contains(a) && a.matches('input, select, textarea')) return;
+  render();
+});
+
 // If storage takes a while (an older copy open in another tab or window), say why.
 const slow = setTimeout(() => {
   if (getStatus() !== 'loading') return;
@@ -176,6 +189,7 @@ const slow = setTimeout(() => {
 }, 2500);
 
 init()
+  .then(() => sync.init())
   .then(() => {
     clearTimeout(slow);
     render();

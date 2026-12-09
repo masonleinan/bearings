@@ -4,6 +4,7 @@
 
 import * as db from './db.js';
 import * as cx from './crypto.js';
+import { pick } from './merge.js';
 
 const defaultSettings = () => ({ id: 'settings', checkIn: 6 * 60, lockAfter: 15, lastBackupAt: null });
 
@@ -19,6 +20,11 @@ export const deviceUnlockOn = () => !!vault?.device;
 const listeners = new Set();
 export const subscribe = (fn) => listeners.add(fn);
 const emit = () => listeners.forEach((fn) => fn());
+
+// sync.js hears about each record saved on this device (write), and about a restored
+// backup replacing everything (reset).
+let hooks = {};
+export const setSyncHooks = (h) => { hooks = h; };
 
 export function uid() {
   if (globalThis.crypto?.randomUUID) return crypto.randomUUID();
@@ -215,10 +221,16 @@ export async function turnOffDeviceUnlock() {
 let writing = Promise.resolve();
 function writeRecord(store, rec) {
   const key = masterKey;
-  const next = writing.then(async () => db.put(store, await cx.seal(key, store, rec)));
+  const next = writing.then(async () => {
+    await db.put(store, await cx.seal(key, store, rec));
+    hooks.write?.(store, rec.id);
+  });
   writing = next.catch(() => {});
   return next;
 }
+
+// Resolves once everything saved so far is on disk.
+export const flushWrites = () => writing;
 
 export async function save(store, record, { quiet = false } = {}) {
   if (!masterKey) throw new Problem('Bearings is locked.');
@@ -302,6 +314,9 @@ export async function makeBackup() {
 
 const isWrapped = (w) => w && typeof w.iv === 'string' && typeof w.key === 'string';
 const isBox = (b) => b && typeof b.id === 'string' && b.id.length <= 200 && typeof b.iv === 'string' && typeof b.ct === 'string';
+const isVault = (v) =>
+  v && typeof v.kdf?.salt === 'string' && Number.isInteger(v.kdf.rounds) && v.kdf.rounds >= 100000 && v.kdf.rounds <= 10000000 &&
+  isWrapped(v.byPass) && isWrapped(v.byRecovery);
 
 export function readBackup(text) {
   let b;
@@ -310,17 +325,15 @@ export function readBackup(text) {
   } catch {
     throw new Problem("That file isn't a Bearings backup.");
   }
-  const v = b?.vault;
   const ok =
-    b?.app === 'bearings' && b.kind === 'backup' && b.version === 1 &&
-    v && typeof v.kdf?.salt === 'string' && Number.isInteger(v.kdf.rounds) && v.kdf.rounds >= 100000 && v.kdf.rounds <= 10000000 &&
-    isWrapped(v.byPass) && isWrapped(v.byRecovery) &&
+    b?.app === 'bearings' && b.kind === 'backup' && b.version === 1 && isVault(b.vault) &&
     db.STORES.every((s) => Array.isArray(b.data?.[s]) && b.data[s].every(isBox));
   if (!ok) throw new Problem("That file isn't a Bearings backup, or it's damaged.");
   return b;
 }
 
 // Replaces everything on this device with the backup. secret: { passphrase } or { recovery }.
+// Sync turns off on this device, since its copy no longer follows the others.
 export async function restoreBackup(b, secret) {
   const key = secret.recovery
     ? await unwrapOr(b.vault.byRecovery, await cx.secretKey(recoveryBytes(secret.recovery), 'recovery'), "That recovery key doesn't open this backup.")
@@ -335,8 +348,116 @@ export async function restoreBackup(b, secret) {
   }
   const { kdf, byPass, byRecovery } = b.vault;
   const next = { id: 'vault', version: 1, createdAt: Date.now(), kdf, byPass, byRecovery, device: null };
-  const changes = { vault: { clear: true, put: [next] } };
+  const changes = { vault: { clear: true, put: [next] }, sync: { clear: true } };
   for (const s of db.STORES) changes[s] = { clear: true, put: b.data[s] };
+  await writing;
+  await db.writeAll(changes);
+  hooks.reset?.();
+  vault = next;
+  masterKey = null;
+  await openWith(key);
+}
+
+/* ---------- Sync ---------- */
+
+export function syncToken() {
+  if (!masterKey) throw new Problem('Bearings is locked.');
+  return cx.syncToken(masterKey);
+}
+
+// The wrapped keys, for a link code. They still need the passphrase or recovery key.
+export function vaultForLink() {
+  const { kdf, byPass, byRecovery } = vault;
+  return { kdf, byPass, byRecovery };
+}
+
+// Every record on this device, as "store:id".
+export function allKeys() {
+  const keys = [];
+  for (const s of ['categories', 'tasks', 'events']) for (const r of state[s]) keys.push(`${s}:${r.id}`);
+  keys.push('settings:settings');
+  return keys;
+}
+
+// The record as it's sealed on disk, ready to send.
+export const localBox = (store, id) => db.get(store, id);
+
+// Takes in records from the server ({ s, id, iv, ct }). For each, the later change wins (merge.js).
+// Returns, as "store:id" keys, the records taken from the server and the ones this device has a
+// newer copy of (to send again), and how many couldn't be opened (damaged, or not sealed with
+// this Bearings' key).
+export async function applyRemote(list) {
+  const key = masterKey;
+  if (!key) throw new Problem('Bearings is locked.');
+  const opened = [];
+  let bad = 0;
+  for (const r of list) {
+    const box = { id: r.id, iv: r.iv, ct: r.ct };
+    if (!db.STORES.includes(r.s) || (r.s === 'settings' && r.id !== 'settings')) {
+      bad++;
+      continue;
+    }
+    try {
+      opened.push({ s: r.s, box, rec: await cx.open(key, r.s, box) });
+    } catch {
+      bad++;
+    }
+  }
+  await writing;
+  const sealed = await Promise.all(opened.map((o) => db.get(o.s, o.box.id).then((b) => b?.ct || '')));
+  if (key !== masterKey) return { keep: [], taken: [], bad };
+
+  // From here to the write, nothing else can change what's in memory.
+  const puts = {};
+  const keep = [];
+  const taken = [];
+  opened.forEach((o, i) => {
+    const list = o.s === 'settings' ? null : state[o.s];
+    const current = list ? list.find((x) => x.id === o.box.id) : state.settings;
+    const choice = pick(current, o.rec, sealed[i], o.box.ct);
+    if (choice === 'keep') keep.push(`${o.s}:${o.box.id}`);
+    if (choice !== 'take') return;
+    taken.push(`${o.s}:${o.box.id}`);
+    if (!list) state.settings = { ...defaultSettings(), ...o.rec };
+    else {
+      const j = list.findIndex((x) => x.id === o.box.id);
+      if (j >= 0) list[j] = o.rec;
+      else list.push(o.rec);
+    }
+    (puts[o.s] ||= { put: [] }).put.push(o.box);
+  });
+  if (taken.length) {
+    emit();
+    const next = writing.then(() => db.writeAll(puts));
+    writing = next.catch(() => {});
+    await next;
+  }
+  return { keep, taken, bad };
+}
+
+// Sets up this device from another one, through a link code. remote: the wrapped keys the code
+// brought. fetchAll(token) gets every record from the server and returns { records, sync },
+// sync being this device's sync bookkeeping to save with them.
+export async function linkFrom(remote, secret, fetchAll) {
+  if (!isVault(remote)) throw new Problem("That code didn't bring what Bearings needs. Make a new code on your other device and try again.");
+  const key = secret.recovery
+    ? await unwrapOr(remote.byRecovery, await cx.secretKey(recoveryBytes(secret.recovery), 'recovery'), "That recovery key didn't work. Use the one from your other device.")
+    : await unwrapOr(remote.byPass, await passKeyFor(remote, secret.passphrase), "That passphrase didn't work. Use the one from your other device.");
+  const { records, sync } = await fetchAll(await cx.syncToken(key));
+  const boxes = Object.fromEntries(db.STORES.map((s) => [s, new Map()]));
+  for (const r of records) {
+    const box = { id: r.id, iv: r.iv, ct: r.ct };
+    if (!boxes[r.s]) continue;
+    try {
+      await cx.open(key, r.s, box);
+      boxes[r.s].set(r.id, box);
+    } catch {
+      // Damaged on the way: leave it out rather than stop.
+    }
+  }
+  const next = { id: 'vault', version: 1, createdAt: Date.now(), kdf: remote.kdf, byPass: remote.byPass, byRecovery: remote.byRecovery, device: null };
+  const changes = { vault: { clear: true, put: [next] }, sync: { clear: true, put: [sync] } };
+  for (const s of db.STORES) changes[s] = { clear: true, put: [...boxes[s].values()] };
   await writing;
   await db.writeAll(changes);
   vault = next;

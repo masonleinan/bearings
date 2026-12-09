@@ -1,4 +1,4 @@
-// Settings: overlap warnings, locking, the passphrase and recovery key, backups, privacy,
+// Settings: overlap warnings, locking, the passphrase and recovery key, sync, backups, privacy,
 // and erasing this device.
 
 import {
@@ -6,10 +6,11 @@ import {
   changePassphrase, newRecoveryKey, makeBackup, readBackup, restoreBackup, wipeDevice,
 } from '../store.js';
 import { deviceName, deviceUnlockPossible } from '../crypto.js';
-import { esc, onAction, openDialog, closeDialog, toast, saveFile, readFile, errorText, busy, setError } from '../ui.js';
+import { esc, onAction, openDialog, closeDialog, toast, saveFile, readFile, errorText, busy, setError, rerender } from '../ui.js';
 import { icon } from '../icons.js';
 import { fmtLong, toKey, todayKey, diffDays } from '../dates.js';
 import { MIN_PASSPHRASE, newPassphraseError, recoveryKeyBlock } from './lock.js';
+import * as sync from '../sync.js';
 
 const LOCK_AFTER = [1, 5, 15, 30, 60];
 const minutesLabel = (m) => (m === 60 ? '1 hour' : m === 1 ? '1 minute' : `${m} minutes`);
@@ -24,23 +25,49 @@ const row = (title, text, control) => `<li class="set-row">
 
 function backupLine() {
   const at = state.settings.lastBackupAt;
-  if (!at) return `<p class="set-note is-warn">You haven't made a backup yet. Bearings keeps your data only on this device, so a backup is the only other copy.</p>`;
+  if (!at) {
+    return sync.status().on
+      ? `<p class="set-note is-warn">You haven't made a backup yet. Sync copies every change to your other devices, mistakes included, so a backup is still the way to go back.</p>`
+      : `<p class="set-note is-warn">You haven't made a backup yet. Bearings keeps your data only on this device, so a backup is the only other copy.</p>`;
+  }
   const key = toKey(new Date(at));
   const days = diffDays(key, todayKey());
   const when = days === 0 ? 'today' : days === 1 ? 'yesterday' : `on ${fmtLong(key)}`;
   return `<p class="set-note ${days > 14 ? 'is-warn' : ''}">Your last backup was ${when}.${days > 14 ? ' Make a fresh one so it has your recent changes.' : ''}</p>`;
 }
 
+function syncBlock() {
+  if (!sync.available()) return '';
+  const { on, problem } = sync.status();
+  return `<section class="block">
+      <h2>Sync</h2>
+      <p class="set-note ${problem ? 'is-warn' : ''}" id="sync-state">${esc(sync.describe())}</p>
+      <ul class="set-list">
+        ${on
+          ? `${row('Sync now', 'Bearings syncs on its own. This checks for changes right away.',
+              `<button class="btn" data-action="set-sync-now">Sync now</button>`)}
+            ${row('Link a device', 'Shows a code to type into Bearings on your phone or another computer, so it gets everything that is here.',
+              `<button class="btn primary" data-action="set-sync-link">Link a device</button>`)}
+            ${row('Turn off sync', 'This device stops syncing. Nothing is deleted here.',
+              `<button class="btn" data-action="set-sync-off">Turn off...</button>`)}`
+          : row('Turn on sync', "Keeps Bearings the same on your phone and laptop. Changes are encrypted here before they go to your sync server, so it can't read them.",
+              `<button class="btn primary" data-action="set-sync-on">Turn on sync</button>`)}
+      </ul>
+      <p class="hint">Your sync server: ${esc(sync.serverName())}</p>
+    </section>`;
+}
+
 export function render() {
   const s = state.settings;
   const name = deviceName();
   const device = deviceUnlockOn();
+  const syncOn = sync.status().on;
   const warnOn = s.overlapWarnings !== false;
   const options = LOCK_AFTER.map((m) => `<option value="${m}" ${Number(s.lockAfter) === m ? 'selected' : ''}>${minutesLabel(m)}</option>`).join('');
 
   return `<section class="page page-settings">
     <header class="page-head">
-      <div><h1>Settings</h1><p class="lede">Calendar, locking, backups and privacy.</p></div>
+      <div><h1>Settings</h1><p class="lede">Calendar, locking, ${sync.available() ? 'sync, ' : ''}backups and privacy.</p></div>
       <div class="head-actions"><button class="btn" data-action="set-lock">${icon('lock')}Lock now</button></div>
     </header>
 
@@ -71,6 +98,8 @@ export function render() {
       </ul>
     </section>
 
+    ${syncBlock()}
+
     <section class="block">
       <h2>Backups</h2>
       ${backupLine()}
@@ -87,7 +116,12 @@ export function render() {
       <h2>Privacy</h2>
       <ul class="facts">
         <li>What you enter is encrypted on this device before it's saved, with AES-256. Only your passphrase${device ? `, your recovery key or ${esc(name)}` : ' or your recovery key'} can unlock it.</li>
-        <li>Bearings has no account and no server of its own. Your data stays on this device unless you download a backup.</li>
+        ${syncOn
+          ? `<li>Sync sends encrypted copies of your records to your own sync server${sync.serverName().endsWith('workers.dev') ? ' on Cloudflare' : ''}. It can see how many records there are and when they change, but not what they say.</li>
+        <li>A new device joins only with a one-time code from a linked device, plus your passphrase or recovery key.</li>`
+          : sync.available()
+            ? '<li>Bearings has no account. Your data stays on this device unless you turn on sync or download a backup.</li>'
+            : '<li>Bearings has no account and no server of its own. Your data stays on this device unless you download a backup.</li>'}
         <li>No ads, analytics or trackers. The page is set to refuse connections to any other site.</li>
         <li>GitHub Pages hosts the app's code, so GitHub can see when the page loads, like any website. It never sees what's inside Bearings.</li>
         <li>Backups stay encrypted. Each one opens with the passphrase or recovery key you had when you made it.</li>
@@ -232,7 +266,7 @@ function restoreDialog() {
   const made = Number.isNaN(when.getTime()) ? 'an earlier date' : fmtLong(toKey(when));
   openDialog(`<form class="editor" data-form="set-restore" novalidate>
     ${dialogHead('Restore this backup?')}
-    <p class="confirm-text">This backup is from ${esc(made)}. Restoring it replaces everything in Bearings on this device. Afterward, Bearings unlocks with the passphrase and recovery key that go with the backup.</p>
+    <p class="confirm-text">This backup is from ${esc(made)}. Restoring it replaces everything in Bearings on this device. Afterward, Bearings unlocks with the passphrase and recovery key that go with the backup.${sync.status().on ? ' Sync turns off on this device. Turning it back on mixes the backup with what your other devices have, keeping the latest version of each item.' : ''}</p>
     ${useRecovery
       ? `<label class="field"><span class="label">The backup's recovery key</span><input name="code" autocomplete="off" autocapitalize="characters" spellcheck="false" autofocus></label>`
       : passInput('pass', "The backup's passphrase", 'current-password', true)}
@@ -263,11 +297,13 @@ onAction('form:set-restore', async (form) => {
   const secret = useRecovery ? { recovery: form.elements.code.value } : { passphrase: form.elements.pass.value };
   if (!(secret.recovery || secret.passphrase || '').trim()) return setError(form, 'Fill this in to open the backup.');
   const hadDevice = deviceUnlockOn();
+  const hadSync = sync.status().on;
   const ok = await busy(form, 'Restoring...', () => restoreBackup(picked, secret));
   if (!ok) return;
   picked = null;
   closeDialog();
-  toast(hadDevice ? `Backup restored. Turn ${deviceName()} back on here if you want it.` : 'Backup restored');
+  const again = [hadDevice && deviceName(), hadSync && 'sync'].filter(Boolean).join(' and ');
+  toast(again ? `Backup restored. Turn ${again} back on here if you want ${hadDevice && hadSync ? 'them' : 'it'}.` : 'Backup restored');
 });
 
 /* ---------- Erasing ---------- */
@@ -285,4 +321,73 @@ onAction('form:set-erase', async (form) => {
   if (!form.elements.sure.checked) return setError(form, 'Tick the box to confirm.');
   const ok = await busy(form, 'Erasing...', () => wipeDevice());
   if (ok) location.replace(location.pathname);
+});
+
+/* ---------- Sync ---------- */
+
+onAction('set-sync-on', () => {
+  openDialog(`<form class="editor" data-form="set-sync-on" novalidate>
+    ${dialogHead('Turn on sync?')}
+    <p class="confirm-text">Bearings will send encrypted copies of everything here to your sync server, ${esc(sync.serverName())}, and keep them up to date. The server can't read them: they're locked with the same key as this device's copy.</p>
+    <p class="hint">Then link your other device from here with a one-time code.</p>
+    ${dialogFoot('Turn on sync')}
+  </form>`);
+});
+
+onAction('form:set-sync-on', async (form) => {
+  const ok = await busy(form, 'Turning on...', () => sync.turnOn());
+  if (ok) {
+    closeDialog();
+    rerender();
+    toast('Sync is on');
+  }
+});
+
+onAction('set-sync-now', async (el) => {
+  el.disabled = true;
+  await sync.syncNow();
+  el.disabled = false;
+  toast(sync.status().problem ? sync.describe() : 'Synced');
+});
+
+onAction('set-sync-link', async (el) => {
+  el.disabled = true;
+  let code = '';
+  try {
+    code = await sync.makeLinkCode();
+  } catch (err) {
+    toast(errorText(err));
+    return;
+  } finally {
+    el.disabled = false;
+  }
+  openDialog(`<div class="editor">
+    ${dialogHead('Link a device')}
+    <p class="confirm-text">On the other device, open Bearings and choose <b>Link this device</b>. Type this code, then the passphrase you use here.</p>
+    <p class="recovery-key link-code">${esc(code)}</p>
+    <p class="hint">The code works once, for the next 10 minutes. If Bearings is already set up on the other device, erase it there first in Settings, after backing up anything you want to keep.</p>
+    <footer class="editor-actions">
+      <span class="spacer"></span>
+      <button type="button" class="btn primary" data-action="dlg-close">Done</button>
+    </footer>
+  </div>`);
+});
+
+onAction('set-sync-off', () => {
+  openDialog(`<form class="editor" data-form="set-sync-off" novalidate>
+    ${dialogHead('Turn off sync?')}
+    <p class="confirm-text">This device stops sending and getting changes. Everything here stays. Your other devices keep syncing with each other.</p>
+    <label class="opt"><input type="checkbox" name="erase"><span>Also erase the copy on the sync server. Every device stops syncing, and the server is ready to start over.</span></label>
+    ${dialogFoot('Turn off sync')}
+  </form>`);
+});
+
+onAction('form:set-sync-off', async (form) => {
+  const erase = form.elements.erase.checked;
+  const ok = await busy(form, erase ? 'Erasing...' : 'Turning off...', () => sync.turnOff({ erase }));
+  if (ok) {
+    closeDialog();
+    rerender();
+    toast(erase ? "Sync is off and the server's copy is erased" : 'Sync is off on this device');
+  }
 });

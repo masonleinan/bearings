@@ -4,10 +4,13 @@ A personal tool for getting your bearings each day: what's happening now, what's
 and what still needs a time.
 
 Bearings runs entirely in the browser. Tasks and events are stored on the device you use
-it on; this site only serves the app.
+it on; this site only serves the app. Sync, when it's turned on, keeps an encrypted copy on
+your own sync server (`server/`) so your phone and laptop stay the same.
 
 Run it locally with `python tools/serve.py 5173`, then open http://localhost:5173.
-The logic and encryption checks are at `tests.html`.
+That server also stands in for the sync server, so http://localhost:5173 and
+http://127.0.0.1:5173 can be linked like two devices. The checks are at `tests.html`;
+`tests.html?server` also checks the stand-in (restart serve.py first; it ends erased).
 
 ## How your data is protected
 
@@ -23,3 +26,19 @@ The logic and encryption checks are at `tests.html`.
   safe as the device's own copy.
 - The page's content security policy refuses scripts, styles and connections from any
   other site. There are no analytics or third-party requests.
+- Sync sends each record exactly as it's encrypted on the device. The server can see how
+  many records there are and when they change, not what they say, and a device rejects
+  any record that was altered. When two devices change the same thing, the later change wins.
+- The sync server belongs to one Bearings. Devices prove they're that Bearings with a token
+  derived from its key; the server keeps only a hash of it.
+- A new device joins with a one-time code (10 characters, 10 minutes, 5 tries) from a linked
+  device. The code brings the wrapped keys, which still need the passphrase or recovery key.
+
+## The sync server
+
+`server/` is a Cloudflare Worker with one Durable Object holding the encrypted records in
+SQLite, on Cloudflare's free plan. Cloudflare deploys it from this repository (Workers Builds,
+root directory `server`). `server/core.js` is what it does; `tools/sync_standin.py` is a
+Python copy of it for local use, and the two have to stay in step. The live site only offers
+sync once `SYNC_URL` in `js/config.js` and `connect-src` in `index.html` name the server.
+

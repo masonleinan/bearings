@@ -1,0 +1,185 @@
+// What the sync server does. worker.js runs it on Cloudflare; tests.js runs it against MemoryDb.
+// tools/serve.py has a Python copy of it for trying sync on the laptop; keep the two in step.
+//
+// The server only ever holds records as each device sealed them: { s: store, id, iv, ct },
+// encrypted with Bearings' key. It can see how many records there are and when they change,
+// but not what they say, and it can't alter one without the device noticing.
+//
+// One Bearings per server. The first device to turn on sync claims it with a token that only
+// Bearings' key can produce; every later request has to bring the same token.
+//
+// Every request is a POST of JSON sent as plain text. Browsers send that straight away, without
+// asking the server for permission first (a CORS preflight), which halves the requests.
+//
+// Routes, under /sync:
+//   claim        { token }                      -> { ok, seq, epoch }   claims the server, or confirms it's ours
+//   pull         { token, since }               -> { records, seq, more, epoch }
+//   push         { token, records }             -> { seq, epoch }
+//   link         { token, proof, iv, ct }       -> { ok, expires }      a one-time code for adding a device
+//   link/claim   { proof }                      -> { iv, ct }           used by the new device, no token yet
+//   reset        { token }                      -> { ok }               erases everything; the server is unclaimed again
+
+export const STORES = ['categories', 'tasks', 'events', 'settings'];
+export const PAGE = 500; // records per pull
+export const MAX_PUSH = 500; // records per push
+export const LINK_MINUTES = 10;
+export const LINK_TRIES = 5;
+const MAX_BODY = 8 * 1024 * 1024;
+
+const B64 = /^[A-Za-z0-9+/_-]+={0,2}$/;
+const isText = (v, max) => typeof v === 'string' && v.length > 0 && v.length <= max;
+const isB64 = (v, max) => isText(v, max) && B64.test(v);
+
+export async function sha256hex(text) {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+// Compares two hashes without giving away, through timing, how much of them matched.
+function same(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+
+const answer = (status, body) =>
+  new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json; charset=utf-8' } });
+const fail = (status, error, extra = {}) => answer(status, { error, ...extra });
+
+const validRecord = (r) =>
+  r && STORES.includes(r.s) && isText(r.id, 200) && isB64(r.iv, 64) && isB64(r.ct, 1_000_000);
+
+function newEpoch() {
+  const bytes = crypto.getRandomValues(new Uint8Array(12));
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+// db: getMeta(k), setMeta(k, v or null), lastSeq(), putRecords(list) -> seq,
+//     changesSince(seq, limit) -> [{ s, id, iv, ct, seq }], clearAll()
+// Everything after the hashing below is synchronous, so on Cloudflare no other request can
+// slip in between reading and writing.
+export async function handle(request, db, now = Date.now()) {
+  if (request.method !== 'POST') return fail(405, 'method');
+  const route = new URL(request.url).pathname.replace(/^.*?\/sync\//, '').replace(/\/+$/, '');
+  if (Number(request.headers.get('content-length')) > MAX_BODY) return fail(413, 'too-big');
+  const text = await request.text();
+  if (text.length > MAX_BODY) return fail(413, 'too-big');
+  let body;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    return fail(400, 'bad-request');
+  }
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return fail(400, 'bad-request');
+
+  if (route === 'link/claim') {
+    if (!isText(body.proof, 200)) return fail(400, 'bad-request');
+    return claimLink(db, await sha256hex(body.proof), now);
+  }
+  if (!['claim', 'pull', 'push', 'link', 'reset'].includes(route)) return fail(404, 'not-found');
+  if (!isText(body.token, 200)) return fail(401, 'no-token');
+  const given = await sha256hex(body.token);
+  const proof = route === 'link' && isText(body.proof, 200) ? await sha256hex(body.proof) : null;
+
+  const owner = db.getMeta('owner');
+  if (route === 'claim') {
+    if (owner && !same(owner, given)) return fail(409, 'taken');
+    if (!owner) {
+      db.setMeta('owner', given);
+      db.setMeta('epoch', newEpoch());
+    }
+    return answer(200, { ok: true, seq: db.lastSeq(), epoch: db.getMeta('epoch') });
+  }
+  if (!owner) return fail(404, 'unclaimed');
+  if (!same(owner, given)) return fail(403, 'wrong-token');
+  const epoch = db.getMeta('epoch');
+
+  if (route === 'pull') {
+    const since = Number.isSafeInteger(body.since) && body.since >= 0 ? body.since : 0;
+    const rows = db.changesSince(since, PAGE + 1);
+    const more = rows.length > PAGE;
+    const records = rows.slice(0, PAGE);
+    const seq = more ? records[records.length - 1].seq : Math.max(since, db.lastSeq());
+    return answer(200, { records, seq, more, epoch });
+  }
+
+  if (route === 'push') {
+    const list = body.records;
+    if (!Array.isArray(list) || list.length > MAX_PUSH || !list.every(validRecord)) return fail(400, 'bad-records');
+    const seq = db.putRecords(list.map(({ s, id, iv, ct }) => ({ s, id, iv, ct })));
+    return answer(200, { seq, epoch });
+  }
+
+  if (route === 'link') {
+    if (!proof || !isB64(body.iv, 64) || !isB64(body.ct, 200_000)) return fail(400, 'bad-request');
+    const expires = now + LINK_MINUTES * 60000;
+    db.setMeta('link', JSON.stringify({ proof, iv: body.iv, ct: body.ct, expires, tries: 0 }));
+    return answer(200, { ok: true, expires });
+  }
+
+  // reset
+  db.clearAll();
+  return answer(200, { ok: true });
+}
+
+// Only one code is waiting at a time, and it's gone after it's used, after 10 minutes,
+// or after 5 wrong tries.
+function claimLink(db, proof, now) {
+  const raw = db.getMeta('link');
+  if (!raw) return fail(404, 'no-link');
+  const link = JSON.parse(raw);
+  if (now > link.expires) {
+    db.setMeta('link', null);
+    return fail(410, 'expired');
+  }
+  if (!same(link.proof, proof)) {
+    link.tries += 1;
+    db.setMeta('link', link.tries >= LINK_TRIES ? null : JSON.stringify(link));
+    return fail(403, 'wrong-code', { left: Math.max(0, LINK_TRIES - link.tries) });
+  }
+  db.setMeta('link', null);
+  return answer(200, { iv: link.iv, ct: link.ct });
+}
+
+// Keeps everything in memory. For the checks in tests.js.
+export class MemoryDb {
+  constructor() {
+    this.meta = new Map();
+    this.records = new Map();
+  }
+
+  getMeta(k) {
+    return this.meta.has(k) ? this.meta.get(k) : null;
+  }
+
+  setMeta(k, v) {
+    if (v == null) this.meta.delete(k);
+    else this.meta.set(k, String(v));
+  }
+
+  lastSeq() {
+    return Number(this.getMeta('seq') || 0);
+  }
+
+  putRecords(list) {
+    let seq = this.lastSeq();
+    for (const r of list) {
+      seq += 1;
+      this.records.set(`${r.s}:${r.id}`, { ...r, seq });
+    }
+    this.setMeta('seq', seq);
+    return seq;
+  }
+
+  changesSince(since, limit) {
+    return [...this.records.values()].filter((r) => r.seq > since).sort((a, b) => a.seq - b.seq).slice(0, limit);
+  }
+
+  // The sequence number carries on, so a device that missed the reset can't mistake new
+  // records for ones it has already seen. The new epoch tells it to start over anyway.
+  clearAll() {
+    this.records.clear();
+    for (const k of ['owner', 'link', 'epoch']) this.meta.delete(k);
+  }
+}

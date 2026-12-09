@@ -1,11 +1,12 @@
 // Local storage in the browser's IndexedDB. One object store per record type.
 // Data records are stored encrypted ({ id, iv, ct }); the vault store holds the wrapped keys.
-// Records are never hard-deleted (deleted: true), so encrypted sync can merge them later.
+// Records are never hard-deleted (deleted: true), so encrypted sync can merge them.
+// The sync store holds this device's own sync bookkeeping (not synced, nothing secret in it).
 
 const DB_NAME = 'bearings';
-const VERSION = 2;
+const VERSION = 3;
 export const STORES = ['categories', 'tasks', 'events', 'settings'];
-const ALL = [...STORES, 'vault'];
+const ALL = [...STORES, 'vault', 'sync'];
 
 let opening = null;
 

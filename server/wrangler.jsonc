@@ -1,0 +1,15 @@
+// Settings Cloudflare uses to deploy the sync server (Workers Builds, root folder "server").
+{
+  "$schema": "https://unpkg.com/wrangler/config-schema.json",
+  "name": "bearings-sync",
+  "main": "worker.js",
+  "compatibility_date": "2025-06-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "durable_objects": {
+    "bindings": [{ "name": "SYNC", "class_name": "SyncSpace" }]
+  },
+  // The free plan needs SQLite-backed Durable Objects.
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["SyncSpace"] }],
+  "observability": { "enabled": false }
+}

@@ -1,5 +1,7 @@
-// Checks for the date, timing, planning and encryption logic. Open tests.html to run them.
+// Checks for the date, timing, planning, encryption and sync logic. Open tests.html to run them.
 // Uses fixed dates: 2026-12-07 is a Monday.
+// tests.html?server also runs the sync server checks against the stand-in in tools/serve.py.
+// It needs a fresh stand-in (restart serve.py) and erases it at the end.
 
 import { fmtTime, fmtRangeShort, fmtDay, dayWord, addDays, startOfWeek, diffDays, weekday } from './dates.js';
 import { daysLabel, timingLabel, checkPlacement, deadlineState } from './timing.js';
@@ -9,6 +11,8 @@ import {
 } from './plan.js';
 import * as cx from './crypto.js';
 import { ruleOf, occursOn, nextOn, addUnits, describeRule, nextTask, monthChoices } from './repeat.js';
+import { pick } from './merge.js';
+import { handle, MemoryDb, PAGE, LINK_TRIES } from '../server/core.js';
 
 const results = [];
 function eq(name, actual, expected) {
@@ -202,8 +206,115 @@ async function cryptoChecks() {
   eq('same secret for another purpose fails', await throws(async () => cx.unwrap(byRecovery, await cx.secretKey(secret, 'device'))), true);
 }
 
+// Sync: which copy wins
+eq('merge: new record is taken', pick(null, { updatedAt: 5 }), 'take');
+eq('merge: newer remote is taken', pick({ updatedAt: 5 }, { updatedAt: 6 }), 'take');
+eq('merge: newer local is kept', pick({ updatedAt: 7 }, { updatedAt: 6 }), 'keep');
+eq('merge: no time counts as oldest', pick({}, { updatedAt: 1 }), 'take');
+eq('merge: same copy', pick({ updatedAt: 5 }, { updatedAt: 5 }, 'abc', 'abc'), 'same');
+eq('merge: a tie ends the same on both devices', [pick({ updatedAt: 5 }, { updatedAt: 5 }, 'x', 'y'), pick({ updatedAt: 5 }, { updatedAt: 5 }, 'y', 'x')], ['take', 'keep']);
+
+async function syncCryptoChecks() {
+  const code = cx.newLinkCode();
+  eq('link code shape', /^[0-9A-HJKMNP-TV-Z]{5}-[0-9A-HJKMNP-TV-Z]{5}$/.test(code), true);
+  eq('link code forgives case, spaces and O for 0', cx.parseLinkCode(' k7qm2 xpaor '), 'K7QM2XPA0R');
+  eq('link code too short', cx.parseLinkCode('K7QM2-XPA'), null);
+
+  const key = await cx.newMasterKey();
+  const other = await cx.newMasterKey();
+  const token = await cx.syncToken(key);
+  eq('sync token is the same each time', await cx.syncToken(key), token);
+  eq('sync token differs between keys', (await cx.syncToken(other)) !== token, true);
+  eq('sync token length', token.length, 43);
+  const salt = cx.randomBytes(16);
+  const unwrapped = await cx.unwrap(await cx.wrap(key, await cx.passphraseKey('a long passphrase', salt, 1000)), await cx.passphraseKey('a long passphrase', salt, 1000));
+  eq('unlocked key gives the same token', await cx.syncToken(unwrapped), token);
+
+  const clean = cx.parseLinkCode(code);
+  const sealed = await cx.sealLink(clean, { hello: 'there' });
+  eq('link box hides its contents', atob(sealed.ct).includes('there'), false);
+  eq('link box opens with its code', await cx.openLink(clean, sealed), { hello: 'there' });
+  eq('link box needs the right code', await throws(() => cx.openLink(cx.parseLinkCode(cx.newLinkCode()), sealed)), true);
+  eq('link proof is the same each time', await cx.linkProof(clean), sealed.proof);
+}
+
+// The sync server. send(route, body, now) -> { status, body }
+async function serverChecks(label, send, { clock = false } = {}) {
+  const check = (name, actual, expected) => eq(`${label}: ${name}`, actual, expected);
+  const A = 'token-a-'.padEnd(43, 'a');
+  const B = 'token-b-'.padEnd(43, 'b');
+  const rec = (id, n = 0) => ({ s: 'tasks', id, iv: 'aXY=', ct: `Y3Q${n}` });
+  const ids = (r) => r.body.records.map((x) => x.id);
+
+  check('unclaimed server refuses', (await send('pull', { token: A, since: 0 })).body.error, 'unclaimed');
+  const first = await send('claim', { token: A });
+  check('first claim', [first.status, first.body.seq], [200, 0]);
+  check('claiming again is fine', (await send('claim', { token: A })).body.epoch, first.body.epoch);
+  check('another Bearings is refused', (await send('claim', { token: B })).status, 409);
+  check('wrong token', (await send('pull', { token: B, since: 0 })).status, 403);
+  check('no token', (await send('pull', { since: 0 })).status, 401);
+
+  check('push', (await send('push', { token: A, records: [rec('t1'), rec('t2'), rec('t3')] })).body.seq, 3);
+  const all = await send('pull', { token: A, since: 0 });
+  check('pull everything', [ids(all), all.body.seq, all.body.more], [['t1', 't2', 't3'], 3, false]);
+  check('pulled records are as sent', all.body.records[0], { ...rec('t1'), seq: 1 });
+  await send('push', { token: A, records: [rec('t1', 1)] });
+  const later = await send('pull', { token: A, since: 3 });
+  check('pull only what changed', [ids(later), later.body.records[0].ct, later.body.seq], [['t1'], 'Y3Q1', 4]);
+  check('nothing new', (await send('pull', { token: A, since: 4 })).body.records, []);
+  check('unknown store refused', (await send('push', { token: A, records: [{ ...rec('x'), s: 'vault' }] })).status, 400);
+  check('bad text refused', (await send('push', { token: A, records: [{ ...rec('x'), ct: 'not base64!' }] })).status, 400);
+  check('a refused push changes nothing', (await send('pull', { token: A, since: 4 })).body.records, []);
+
+  const many = Array.from({ length: PAGE }, (_, i) => rec(`m${i}`));
+  await send('push', { token: A, records: many });
+  await send('push', { token: A, records: [rec('n1'), rec('n2')] });
+  const page1 = await send('pull', { token: A, since: 4 });
+  const page2 = await send('pull', { token: A, since: page1.body.seq });
+  check('long pulls come in pages', [page1.body.records.length, page1.body.more, ids(page2), page2.body.more], [PAGE, true, ['n1', 'n2'], false]);
+
+  check('no code waiting', (await send('link/claim', { proof: 'p1' })).body.error, 'no-link');
+  check('make a code', (await send('link', { token: A, proof: 'p1', iv: 'aXY=', ct: 'Ym94' })).body.ok, true);
+  check('wrong code', (await send('link/claim', { proof: 'p2' })).body, { error: 'wrong-code', left: LINK_TRIES - 1 });
+  check('right code', (await send('link/claim', { proof: 'p1' })).body, { iv: 'aXY=', ct: 'Ym94' });
+  check('a code works once', (await send('link/claim', { proof: 'p1' })).body.error, 'no-link');
+  await send('link', { token: A, proof: 'p3', iv: 'aXY=', ct: 'Ym94' });
+  for (let i = 0; i < LINK_TRIES; i++) await send('link/claim', { proof: 'nope' });
+  check('too many wrong tries end the code', (await send('link/claim', { proof: 'p3' })).body.error, 'no-link');
+  if (clock) {
+    const t = 1_000_000;
+    await send('link', { token: A, proof: 'p4', iv: 'aXY=', ct: 'Ym94' }, t);
+    check('a code runs out after 10 minutes', (await send('link/claim', { proof: 'p4' }, t + 10 * 60000 + 1)).body.error, 'expired');
+    check('requests must be POST', (await send('pull', null, undefined, 'GET')).status, 405);
+  }
+
+  check('only the owner can erase', (await send('reset', { token: B })).status, 403);
+  check('erase', (await send('reset', { token: A })).body.ok, true);
+  check('erased server is unclaimed', (await send('pull', { token: A, since: 0 })).body.error, 'unclaimed');
+  const fresh = await send('claim', { token: B });
+  const after = await send('pull', { token: B, since: 0 });
+  check('after erasing, a new start', [fresh.status, fresh.body.epoch !== first.body.epoch, after.body.records, after.body.seq >= PAGE + 6], [200, true, [], true]);
+  await send('reset', { token: B });
+}
+
+async function sendTo(db, route, body, now, method = 'POST') {
+  const req = new Request(`https://sync.test/sync/${route}`, { method, body: method === 'POST' ? JSON.stringify(body) : undefined });
+  const res = await handle(req, db, now);
+  return { status: res.status, body: await res.json() };
+}
+
+async function sendToStandIn(route, body) {
+  const res = await fetch(`sync/${route}`, { method: 'POST', body: JSON.stringify(body) });
+  return { status: res.status, body: await res.json() };
+}
+
 // Report
-await cryptoChecks().catch((err) => results.push({ name: 'encryption checks ran', ok: false, a: String(err), e: 'no error' }));
+const ran = (name) => (err) => results.push({ name: `${name} ran`, ok: false, a: String(err?.stack || err), e: 'no error' });
+await cryptoChecks().catch(ran('encryption checks'));
+await syncCryptoChecks().catch(ran('sync encryption checks'));
+const memory = new MemoryDb();
+await serverChecks('server', (route, body, now, method) => sendTo(memory, route, body, now, method), { clock: true }).catch(ran('server checks'));
+if (new URLSearchParams(location.search).has('server')) await serverChecks('stand-in', sendToStandIn).catch(ran('stand-in checks'));
 const failed = results.filter((r) => !r.ok);
 document.title = failed.length ? `FAIL ${failed.length} of ${results.length}` : `PASS ${results.length}`;
 document.getElementById('summary').textContent = failed.length

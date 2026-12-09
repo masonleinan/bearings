@@ -577,6 +577,7 @@ body.gated main { display: grid; justify-items: center; align-content: start; pa
   -webkit-user-select: all; user-select: all;
 }
 .recovery-key span { white-space: nowrap; }
+.recovery-key.link-code { margin: 12px 0 4px; text-align: center; font-size: 1.6rem; letter-spacing: .12em; }
 
 /* ---------- Settings ---------- */
 
