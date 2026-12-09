@@ -10,14 +10,14 @@ import { esc, onAction, openDialog, closeDialog, toast, readFile, errorText, rer
 import { icon } from '../icons.js';
 import { withUndo } from '../undo.js';
 import { todayKey, fmtShortDate, DAY_SHORT, weekday, diffDays } from '../dates.js';
+import { TRANSFER, currentBalance, guessOtherAccount, sortKey } from '../budget.js';
+import { budgetBlock, catById, catOptions, setCategory, sortAll } from './budget.js';
+import { plural, account, txnsOf, shortDate, amountValue, closeButton, wireClose, showError, wireDelete } from './money-bits.js';
 
 const PAGE = 100;
 let filter = 'all'; // 'all' or an account id
 let shown = PAGE;
 
-const plural = (n, word) => `${n.toLocaleString('en-US')} ${word}${n === 1 ? '' : 's'}`;
-const account = (id) => state.accounts.find((a) => a.id === id && !a.deleted) || null;
-const txnsOf = (id) => live('transactions').filter((t) => t.accountId === id);
 const newest = (a, b) => (b.date > a.date ? 1 : b.date < a.date ? -1 : (b.createdAt || 0) - (a.createdAt || 0));
 
 function dayHead(key, today) {
@@ -27,7 +27,6 @@ function dayHead(key, today) {
   return `${DAY_SHORT[weekday(key)]}, ${fmtShortDate(key)}${key.slice(0, 4) === today.slice(0, 4) ? '' : ` ${key.slice(0, 4)}`}`;
 }
 
-const shortDate = (key, today) => `${fmtShortDate(key)}${key.slice(0, 4) === today.slice(0, 4) ? '' : `, ${key.slice(0, 4)}`}`;
 
 /* ---------- The screen ---------- */
 
@@ -35,10 +34,11 @@ function accountItem(a, today) {
   const n = txnsOf(a.id).length;
   const sub = [kindName(a.kind), n ? plural(n, 'transaction') : 'No transactions yet'];
   if (a.lastImportAt) sub.push(`imported ${shortDate(todayKey(new Date(a.lastImportAt)), today)}`);
+  const bal = currentBalance(a, state.transactions);
   return `<li class="acct">
     <div class="acct-main"><b>${esc(a.name)}</b><span class="acct-sub">${sub.join(' · ')}</span></div>
-    <div class="acct-bal">${a.balance
-      ? `<span class="acct-amt">${fmtMoney(a.balance.amount)}</span><span class="acct-asof">as of ${shortDate(a.balance.asOf, today)}</span>`
+    <div class="acct-bal">${bal
+      ? `<span class="acct-amt">${fmtMoney(bal.amount)}</span><span class="acct-asof">as of ${shortDate(bal.asOf, today)}</span>`
       : '<span class="acct-asof">No balance yet</span>'}</div>
     <button class="btn ghost small" data-action="money-edit-account" data-id="${esc(a.id)}" aria-label="${esc(`Edit ${a.name}`)}">Edit</button>
   </li>`;
@@ -46,9 +46,10 @@ function accountItem(a, today) {
 
 function txnRow(t, showAccount) {
   const a = account(t.accountId);
+  const c = catById(t.categoryId);
   return `<button type="button" class="txn" data-action="money-edit-txn" data-id="${esc(t.id)}">
     <span class="txn-desc">${esc(t.description || 'No description')}</span>
-    ${showAccount && a ? `<span class="txn-acct">${esc(a.name)}</span>` : ''}
+    <span class="txn-acct">${c ? esc(c.name) : '<span class="is-unsorted">Not sorted</span>'}${showAccount && a ? ` · ${esc(a.name)}` : ''}</span>
     <span class="txn-amt${t.amount > 0 ? ' is-in' : ''}">${fmtSigned(t.amount)}</span>
   </button>`;
 }
@@ -110,7 +111,8 @@ export function render(ctx) {
     </header>
     <input type="file" id="money-file" accept=".csv,.ofx,.qfx,.qbo,text/csv" hidden data-change="money-file">
     ${accounts.length
-      ? `<section class="block first" aria-labelledby="h-accts">
+      ? `${budgetBlock(ctx)}
+        <section class="block" aria-labelledby="h-accts">
           <h2 id="h-accts">Accounts</h2>
           <ul class="acct-list">${accounts.map((a) => accountItem(a, today)).join('')}</ul>
           ${reminder() ? '' : `<p class="hint">Bank files don't update on their own. <button class="link" data-action="money-reminder">Add a weekly task to download them</button></p>`}
@@ -165,33 +167,7 @@ onAction('money-reminder', async () => {
 
 /* ---------- Dialog bits ---------- */
 
-const closeButton = `<button type="button" class="btn icon ghost" data-role="close" aria-label="Close">${icon('x')}</button>`;
-
-function wireClose(d) {
-  d.querySelectorAll('[data-role="close"]').forEach((b) => b.addEventListener('click', closeDialog));
-}
-
-function showError(form, message) {
-  form.querySelector('.form-error').textContent = message;
-}
-
-// Two clicks to delete: the first asks.
-function wireDelete(button, run) {
-  if (!button) return;
-  let armed = false;
-  button.addEventListener('click', () => {
-    if (!armed) {
-      armed = true;
-      button.textContent = 'Confirm delete';
-      button.classList.add('danger-solid');
-      return;
-    }
-    run();
-  });
-}
-
 const kindOptions = (selected) => KINDS.map((k) => `<option value="${k.id}" ${k.id === selected ? 'selected' : ''}>${k.name}</option>`).join('');
-const amountValue = (cents) => (cents == null ? '' : (Math.abs(cents) / 100).toFixed(2));
 
 /* ---------- Accounts ---------- */
 
@@ -234,7 +210,7 @@ function accountDialog(a) {
       if (cents == null) return showError(form, "That balance isn't an amount. Type it like 1250.00.");
       const amount = Math.abs(cents) * Number(f.sign.value);
       const asOf = f.asOf.value || todayKey();
-      if (!bal || amount !== bal.amount || asOf !== bal.asOf) balance = { amount, asOf, by: 'hand' };
+      if (!bal || amount !== bal.amount || asOf !== bal.asOf) balance = { amount, asOf, by: 'hand', setAt: Date.now() };
     } else {
       balance = null;
     }
@@ -286,7 +262,12 @@ function txnDialog(t) {
     <label class="field field-inline"><span class="label">Date</span><input type="date" name="date" value="${esc(t?.date || todayKey())}"></label>
     <label class="field field-inline"><span class="label">Account</span>
       <select name="account">${accounts.map((a) => `<option value="${esc(a.id)}" ${a.id === accountId ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select></label>
-    ${t && t.source && t.source !== 'hand' ? `<p class="hint">From a bank file. Importing the same file again won't bring back a deleted one or undo your edits.</p>` : ''}
+    <label class="field field-inline"><span class="label">Category</span><select name="cat">${catOptions(t?.categoryId || null)}</select></label>
+    <label class="field field-inline" data-show="transfer"><span class="label">Other account</span><select name="other"></select></label>
+    <p class="hint" data-show="transfer">Transfers between your accounts count as neither income nor spending.</p>
+    <label class="opt" data-show="learn"><input type="checkbox" name="learn" checked><span class="learn-text"></span></label>
+    ${t && t.source === 'auto' ? `<p class="hint">Added for you as the other side of a transfer.</p>` : ''}
+    ${t && t.source && t.source !== 'hand' && t.source !== 'auto' ? `<p class="hint">From a bank file. Importing the same file again won't bring back a deleted one or undo your edits.</p>` : ''}
     <p class="form-error" role="alert"></p>
     <footer class="editor-actions">
       ${t ? '<button type="button" class="btn ghost danger" data-role="delete">Delete</button>' : ''}
@@ -298,29 +279,65 @@ function txnDialog(t) {
   const form = d.querySelector('form');
   const f = form.elements;
   wireClose(d);
+  const startCat = t?.categoryId || '';
+  const startOther = t?.otherAccountId || '';
+  const fillOther = () => {
+    const keep = f.other.value || startOther || guessOtherAccount(f.description.value, accounts, f.account.value) || '';
+    f.other.innerHTML = `<option value="">Not one I keep here</option>${accounts.filter((a) => a.id !== f.account.value)
+      .map((a) => `<option value="${esc(a.id)}" ${a.id === keep ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}`;
+  };
+  const showParts = () => {
+    const transfer = f.cat.value === TRANSFER;
+    form.querySelectorAll('[data-show="transfer"]').forEach((el) => { el.hidden = !transfer; });
+    const key = sortKey(f.description.value);
+    const changed = f.cat.value !== startCat;
+    form.querySelector('[data-show="learn"]').hidden = !key || !changed;
+    form.querySelector('.learn-text').textContent = f.cat.value
+      ? `Sort others like "${key}" the same way`
+      : `Stop sorting others like "${key}" automatically`;
+  };
+  fillOther();
+  showParts();
+  form.addEventListener('input', showParts);
+  form.addEventListener('change', (e) => {
+    if (e.target.name === 'account') fillOther();
+    showParts();
+  });
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     const cents = parseMoney(f.amount.value);
     if (cents == null || cents === 0) return showError(form, 'Type the amount, like 42.10.');
     if (!f.date.value) return showError(form, 'Pick the date.');
     const amount = Math.abs(cents) * (form.querySelector('input[name="dir"]:checked').value === 'in' ? 1 : -1);
+    const categoryId = f.cat.value || null;
+    const otherAccountId = categoryId === TRANSFER ? f.other.value || null : null;
     await withUndo(async () => {
-      await save('transactions', {
-        ...(t || { source: 'hand', categoryId: null, note: '' }),
+      const saved = await save('transactions', {
+        ...(t || { source: 'hand', categoryId: null, sortedBy: null, note: '' }),
         accountId: f.account.value,
         date: f.date.value,
         description: f.description.value.trim().slice(0, 200),
         amount,
       });
+      const learnIt = !form.querySelector('[data-show="learn"]').hidden && f.learn.checked;
+      if ((categoryId || '') !== startCat || (otherAccountId || '') !== (categoryId === TRANSFER ? startOther : '')) {
+        await setCategory(saved, categoryId, { otherAccountId, learnIt });
+      } else {
+        await sortAll();
+      }
       closeDialog();
       return t ? 'Transaction saved' : 'Transaction added';
     });
   });
   wireDelete(d.querySelector('[data-role="delete"]'), async () => {
     await withUndo(async () => {
-      await save('transactions', { ...t, deleted: true });
+      const partner = t.pairId ? state.transactions.find((x) => x.id === t.pairId && !x.deleted) : null;
+      const gone = [{ ...t, deleted: true }];
+      if (partner?.source === 'auto') gone.push({ ...partner, deleted: true });
+      else if (t.source === 'auto' && partner) gone.push({ ...partner, pairId: null, noPair: true });
+      await saveMany('transactions', gone);
       closeDialog();
-      return 'Transaction deleted';
+      return partner?.source === 'auto' ? `Transaction deleted, with its other side in ${account(partner.accountId)?.name || 'the other account'}` : 'Transaction deleted';
     });
   });
   if (!t) f.description.focus();
@@ -547,16 +564,19 @@ function importDialog(fileName, read) {
           source: read.source, importedAt: now, categoryId: null, note: '',
         })));
         const next = { ...acct, lastImportAt: now };
-        if (r.balance && (!acct.balance || r.balance.asOf >= acct.balance.asOf)) next.balance = { ...r.balance, by: 'file' };
+        if (r.balance && (!acct.balance || r.balance.asOf >= acct.balance.asOf)) next.balance = { ...r.balance, by: 'file', setAt: now };
         if (csv) next.csv = { sig: read.sig, map };
         else {
           const key = await stableId('file', statement().account);
           next.fileKeys = [...new Set([...(acct.fileKeys || []), key])];
         }
         await save('accounts', next);
+        await sortAll();
         closeDialog();
         if (!add.length) return `Nothing new for ${acct.name}: all ${plural(already, 'transaction')} were already there`;
-        return `Added ${plural(add.length, 'transaction')} to ${acct.name}${already ? `, skipped ${already.toLocaleString('en-US')} already there` : ''}`;
+        const newIds = new Set(add.map((t) => t.id));
+        const sorted = state.transactions.filter((t) => newIds.has(t.id) && t.categoryId).length;
+        return `Added ${plural(add.length, 'transaction')} to ${acct.name}${already ? `, skipped ${already.toLocaleString('en-US')} already there` : ''}${sorted ? `. Sorted ${sorted.toLocaleString('en-US')} like before` : ''}`;
       });
     } catch (err) {
       showError(form, errorText(err));

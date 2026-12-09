@@ -18,6 +18,10 @@ import {
   parseMoney, fmtMoney, fmtSigned, parseDate, readCsv, findHeader, guessColumns, guessFromRows, csvItems, isOfx, readOfx,
   idTexts, planImport, csvBalance, dateSpan,
 } from './money.js';
+import {
+  INCOME, TRANSFER, STARTERS, moneyCategories, budgetFor, sortKey, bestRule, looksLikeTransfer, guessOtherAccount,
+  autoSort, monthSummary, currentBalance,
+} from './budget.js';
 
 const results = [];
 function eq(name, actual, expected) {
@@ -254,6 +258,83 @@ eq('the same purchase from another kind of file', (() => {
   const p = planImport([it('2026-12-08', -500, 'POS COFFEE', 'X1')], ['o1'], had);
   return [p.add.length, p.already];
 })(), [0, 1]);
+
+// Budget: what descriptions are matched on, and learning from what you sort
+eq('sort key drops store numbers and card words', sortKey('POS PURCHASE GROCERY OUTLET #123 BOISE ID'), 'grocery outlet boise id');
+eq('sort key keeps a one-word name', [sortKey('NETFLIX.COM'), sortKey('Trader Joe\'s #552'), sortKey('#1234')], ['netflix com', 'trader joes', '']);
+const rule = (key, categoryId, updatedAt = 1) => ({ id: key, key, categoryId, updatedAt });
+const rules = [rule('grocery outlet boise id', 'g'), rule('transfer from branch', TRANSFER), rule('netflix', 's'),
+  rule('paypal inst xfer netflix', 's'), rule('paypal inst xfer spotify', 'f')];
+const ruleFor = (d) => bestRule(rules, sortKey(d))?.categoryId ?? null;
+eq('rule fits the same store in another town', ruleFor('GROCERY OUTLET #77 MERIDIAN ID'), 'g');
+eq('rule needs more than one shared word', [ruleFor('TRANSFER TO SAVINGS'), ruleFor('GROCERY STORE')], [null, null]);
+eq('one-word rule fits a longer name', ruleFor('NETFLIX.COM 866-579'), 's');
+eq('the closest rule wins', [ruleFor('PAYPAL INST XFER SPOTIFY'), ruleFor('PAYPAL INST XFER NETFLIX')], ['f', 's']);
+eq('newer of two equal rules wins', bestRule([rule('a b', 'old', 1), rule('a b', 'new', 2)], 'a b').categoryId, 'new');
+
+// Budget: categories and amounts
+const startList = moneyCategories([]);
+eq('suggested categories', [startList.length, startList[0].id, startList[1].id, startList.filter((c) => c.kind === 'spend').length], [11, INCOME, TRANSFER, 9]);
+const changedList = moneyCategories([
+  { id: 'mc-4', name: 'Food', kind: 'spend', order: 3, budgets: { '2026-12': 40000 } },
+  { id: 'mc-10', deleted: true, name: 'Fun', kind: 'spend', order: 9 },
+  { id: INCOME, deleted: true, name: 'Pay', kind: 'income', order: 0 },
+  { id: 'x1', name: 'Side job', kind: 'income', order: 20, budgets: {} },
+]);
+eq('renamed, deleted and added categories', [changedList.find((c) => c.id === 'mc-4').name, changedList.some((c) => c.id === 'mc-10'), changedList[0].name, changedList.at(-1).name], ['Food', false, 'Pay', 'Side job']);
+const food = { budgets: { '2026-11': 40000, '2026-12': 45000, '2027-02': null } };
+eq('budget applies from its month on', ['2026-10', '2026-11', '2026-12', '2027-01', '2027-02'].map((m) => budgetFor(food, m)), [null, 40000, 45000, 45000, null]);
+
+// Budget: transfers between your own accounts
+const accts = [
+  { id: 'chk', name: 'ICCU Checking', kind: 'checking', lastImportAt: 1 },
+  { id: 'sav', name: 'First Fed Savings', kind: 'savings', lastImportAt: 1 },
+  { id: 'crd', name: 'Visa', kind: 'card', lastImportAt: 1 },
+  { id: 'br', name: 'Branch', kind: 'other', lastImportAt: null },
+];
+eq('reads like a transfer', [looksLikeTransfer('ONLINE TRANSFER TO SAV'), looksLikeTransfer('PAYMENT THANK YOU'), looksLikeTransfer('DUTCH BROS')], [true, true, false]);
+eq('guesses the other account from its name', [guessOtherAccount('TRANSFER FROM BRANCH', accts, 'chk'), guessOtherAccount('TRANSFER TO SAVINGS', accts, 'chk')], ['br', null]);
+const tx = (id, accountId, date, amount, description, more = {}) => ({ id, accountId, date, amount, description, categoryId: null, sortedBy: null, ...more });
+const cats0 = moneyCategories([]);
+const run = (txns, rs = []) => autoSort(txns, rs, cats0, accts);
+const byId = (r) => Object.fromEntries(r.changed.map((t) => [t.id, [t.categoryId, t.sortedBy, t.pairId || null]]));
+eq('rules sort, your own picks stay', byId(run([tx('a', 'chk', '2026-12-08', -500, 'NETFLIX.COM'), tx('b', 'chk', '2026-12-08', -500, 'NETFLIX.COM', { categoryId: 'mc-10', sortedBy: 'hand' })], [rule('netflix', 'mc-8')])),
+  { a: ['mc-8', 'rule', null] });
+eq('a deleted rule unsorts what it sorted', byId(run([tx('a', 'chk', '2026-12-08', -500, 'NETFLIX', { categoryId: 'mc-8', sortedBy: 'rule' })], [{ ...rule('netflix', 'mc-8'), deleted: true }])), { a: [null, null, null] });
+eq('pairs a transfer to savings', byId(run([tx('o', 'chk', '2026-12-01', -10000, 'ONLINE TRANSFER TO SAV'), tx('i', 'sav', '2026-12-02', 10000, 'DEPOSIT FROM CHK')])),
+  { o: [TRANSFER, 'pair', 'i'], i: [TRANSFER, 'pair', 'o'] });
+eq('pairs a card payment', Object.keys(byId(run([tx('p', 'chk', '2026-12-03', -30000, 'VISA ONLINE PMT'), tx('q', 'crd', '2026-12-04', 30000, 'THANK YOU')]))).sort(), ['p', 'q']);
+eq('no pair when nothing says transfer', byId(run([tx('o', 'chk', '2026-12-01', -5000, 'DUTCH BROS'), tx('i', 'sav', '2026-12-01', 5000, 'REFUND')])), {});
+eq('no pair more than four days apart', byId(run([tx('o', 'chk', '2026-12-01', -10000, 'TRANSFER TO SAV'), tx('i', 'sav', '2026-12-06', 10000, 'TRANSFER FROM CHK')])), {});
+eq('something you sorted as a bill isn\'t paired', byId(run([tx('o', 'chk', '2026-12-01', -8000, 'VERIZON PAYMENT', { categoryId: 'mc-7', sortedBy: 'hand' }), tx('i', 'crd', '2026-12-01', 8000, 'PAYMENT THANK YOU')])), {});
+const brRules = [{ ...rule('transfer from branch', TRANSFER), otherAccountId: 'br' }];
+const brRun = run([tx('t', 'chk', '2026-12-05', 61200, 'TRANSFER FROM BRANCH')], brRules);
+eq('adds Branch\'s side of a transfer', [byId(brRun), brRun.add.map((x) => [x.forId, x.record.accountId, x.record.amount, x.record.description, x.record.source])],
+  [{ t: [TRANSFER, 'rule', null] }, [['t', 'br', -61200, 'Transfer to ICCU Checking', 'auto']]]);
+const brTyped = run([tx('t', 'chk', '2026-12-05', 61200, 'TRANSFER FROM BRANCH'), tx('h', 'br', '2026-12-04', -61200, 'To ICCU', { categoryId: TRANSFER, sortedBy: 'hand' })], brRules);
+eq('pairs with one you typed instead of adding another', [brTyped.add.length, byId(brTyped).t, byId(brTyped).h], [0, [TRANSFER, 'pair', 'h'], [TRANSFER, 'hand', 't']]);
+eq('a pair you undid stays undone', run([tx('o', 'chk', '2026-12-01', -10000, 'TRANSFER TO SAV', { noPair: true }), tx('i', 'sav', '2026-12-01', 10000, 'TRANSFER FROM CHK', { noPair: true })]).changed.length, 0);
+
+// Budget: a month's sums and balances
+const monthTx = [
+  tx('1', 'br', '2026-12-04', 61200, 'Pay', { categoryId: INCOME }),
+  tx('2', 'chk', '2026-12-05', 61200, 'TRANSFER FROM BRANCH', { categoryId: TRANSFER }),
+  tx('3', 'chk', '2026-12-08', -4210, 'GROCERY OUTLET', { categoryId: 'mc-4' }),
+  tx('4', 'chk', '2026-12-09', 1000, 'GROCERY REFUND', { categoryId: 'mc-4' }),
+  tx('5', 'chk', '2026-12-09', -500, 'DUTCH BROS'),
+  tx('6', 'chk', '2026-11-30', -9999, 'LAST MONTH', { categoryId: 'mc-4' }),
+  tx('7', 'chk', '2026-12-10', -800, 'GONE', { categoryId: 'mc-4', deleted: true }),
+  tx('8', 'chk', '2026-12-10', -300, 'OLD CATEGORY', { categoryId: 'deleted-cat' }),
+];
+const dec = monthSummary(monthTx, cats0, '2026-12');
+eq('month sums', [dec.income, dec.spent, dec.byCat['mc-4'], dec.unsorted, dec.unsortedOut], [61200, 3210, 3210, 2, 800]);
+const chkBal = { id: 'chk', balance: { amount: 100000, asOf: '2026-12-08', by: 'file', setAt: 5 } };
+eq('balance adds what came after it', currentBalance(chkBal, monthTx), { amount: 100000 + 1000 - 500 - 300, asOf: '2026-12-10' });
+const brBal = { id: 'br', balance: { amount: 8340, asOf: '2026-12-04', by: 'hand', setAt: 100 } };
+eq('a typed balance counts same-day ones added after it', [
+  currentBalance(brBal, [tx('x', 'br', '2026-12-04', 1000, 'pay', { createdAt: 200 })]).amount,
+  currentBalance(brBal, [tx('x', 'br', '2026-12-04', 1000, 'pay', { createdAt: 50 })]).amount], [9340, 8340]);
+eq('suggested ids say nothing', STARTERS.every((c) => /^mc-\d+$/.test(c.id)), true);
 
 async function cryptoChecks() {
   const bytes = cx.randomBytes(20);

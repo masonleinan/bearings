@@ -27,6 +27,14 @@ place among identical ones in a CSV), keyed with HMAC-SHA-256 so the id is the s
 device but the sync server can't work back from it. Something deleted stays deleted when
 the same file comes in again.
 
+The budget gives each spending category a monthly amount (a change applies from that month
+on) and shows what's left. Transactions are sorted into categories by learning: sort one, and
+later ones whose description starts the same way are sorted like it. Transfers between your
+own accounts count as neither income nor spending. Bearings pairs the two sides when the
+amounts match within four days and one reads like a transfer, and for an account kept by
+hand (no bank file) it adds that account's side itself. The suggested categories aren't
+saved until you change one, so two devices never make two copies.
+
 ## How your data is protected
 
 - Every record is encrypted with AES-GCM-256 before it's written to the browser's storage.
