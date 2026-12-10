@@ -114,6 +114,16 @@ subject. Today shows that, with a link to the label in Gmail. Nothing from schoo
 it's held in memory while Bearings is open. `js/school.js` has the label, filter and wording;
 `js/google.js` asks Gmail.
 
+## Plans
+
+The Plans tab holds who you are now and what you stand for, which your life plans are built
+from. **About me** has four short write-ups (where I am now, strengths, struggles, what matters
+most right now), each showing when it was last updated. **Frameworks** are your beliefs, morals,
+the isms you align with and other perspectives, each with what it means to you and how it shows
+up in your life. They're kept in the `life` store, encrypted and synced like everything else;
+`js/life.js` has the sections, kinds and checks, `js/views/life.js` the screen. Plans at
+5 years, 1 year and 1 month come next, linked to what already exists.
+
 ## How your data is protected
 
 - Every record is encrypted with AES-GCM-256 before it's written to the browser's storage.

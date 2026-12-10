@@ -10,6 +10,7 @@ import * as tasks from './views/tasks.js';
 import * as money from './views/money.js';
 import { keepUp } from './views/plans.js';
 import * as categories from './views/categories.js';
+import * as plans from './views/life.js';
 import * as settings from './views/settings.js';
 import * as gate from './views/lock.js';
 import { init, subscribe, getStatus, lock, state } from './store.js';
@@ -19,8 +20,8 @@ import { esc, runAction, setRenderer, takePendingFocus, dialog, closeDialog } fr
 import { icon } from './icons.js';
 import { todayKey, nowMinutes } from './dates.js';
 
-const VIEWS = { today, week, month, year, tasks, money, categories, settings };
-const TITLES = { today: 'Today', week: 'Week', month: 'Month', year: 'Year', tasks: 'Tasks', money: 'Money', categories: 'Categories', settings: 'Settings' };
+const VIEWS = { today, week, month, year, tasks, money, plans, categories, settings };
+const TITLES = { today: 'Today', week: 'Week', month: 'Month', year: 'Year', tasks: 'Tasks', money: 'Money', plans: 'Plans', categories: 'Categories', settings: 'Settings' };
 // Week, Month and Year sit under one item in the main menu.
 const NAV_OF = { month: 'week', year: 'week' };
 const main = document.getElementById('view');

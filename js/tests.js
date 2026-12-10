@@ -32,6 +32,7 @@ import {
 } from './gcal.js';
 import { parseAlert, bankOf, filterSearch, unentity, reconcile, alreadyThere } from './alerts.js';
 import { senderName, gmailLabelLink, cleanLabel, unreadText } from './school.js';
+import { cleanText, cleanName, aboutBySection, frameworkGroups, frameworkError, updatedWord } from './life.js';
 import { moneyPicture, checkPurchase, fitsOn, findPay, suggestWeekly } from './afford.js';
 
 const results = [];
@@ -796,6 +797,29 @@ async function sendToLive(route, body) {
   eq('a file copy too far apart is not the same purchase', reconcile([al, { ...file, date: '2026-12-20' }]).remove.length, 0);
   eq('one file copy for one alert', reconcile([al, { ...al, id: 'al2' }, file]).remove.length, 1);
   eq('an alert already in from a file is skipped', [alreadyThere({ ...al, source: undefined }, [file]), alreadyThere({ ...al, amount: -100 }, [file])], [true, false]);
+}
+
+// Plans: About me and Frameworks
+{
+  eq('typed text keeps its lines, not extra blanks', [cleanText('  Line one  \r\n\r\n\r\n\nLine two\nthree  ', 100), cleanText('abcdef', 3), cleanText(null, 10)], ['Line one\n\nLine two\nthree', 'abc', '']);
+  eq('framework names are one tidy line', cleanName('  Keep   my\nword '), 'Keep my word');
+  const recs = [
+    { id: 'a1', kind: 'about', section: 'now', text: 'old', updatedAt: 1 },
+    { id: 'a2', kind: 'about', section: 'now', text: 'new', updatedAt: 2 },
+    { id: 'a3', kind: 'about', section: 'strengths', text: 'gone', updatedAt: 3, deleted: true },
+    { id: 'a4', kind: 'about', section: 'nonsense', text: 'x', updatedAt: 4 },
+    { id: 'f1', kind: 'framework', type: 'ism', name: 'Stoicism', meaning: 'm', createdAt: 5 },
+    { id: 'f2', kind: 'framework', type: 'belief', name: 'B2', meaning: 'm', createdAt: 7 },
+    { id: 'f3', kind: 'framework', type: 'belief', name: 'B1', meaning: 'm', createdAt: 6 },
+    { id: 'f4', kind: 'framework', type: 'weird', name: 'W', meaning: 'm', createdAt: 8 },
+    { id: 'f5', kind: 'framework', type: 'moral', name: 'Gone', meaning: 'm', createdAt: 9, deleted: true },
+  ];
+  const ab = aboutBySection(recs);
+  eq('the newest About me for each section, deleted and unknown left out', [[...ab.keys()], ab.get('now').text], [['now'], 'new']);
+  eq('frameworks grouped by kind in order, oldest first, unknown kinds as other', frameworkGroups(recs).map((g) => [g.type.key, g.items.map((x) => x.name)]), [['belief', ['B1', 'B2']], ['ism', ['Stoicism']], ['perspective', ['W']]]);
+  eq('a framework needs a name and a meaning', [frameworkError({ name: ' ', meaning: 'x' }) !== '', frameworkError({ name: 'x', meaning: '' }) !== '', frameworkError({ name: 'x', meaning: 'y' })], [true, true, '']);
+  const at = new Date(2026, 11, 10, 15).getTime();
+  eq('updated dates in words', [updatedWord(at, '2026-12-10'), updatedWord(at, '2026-12-12'), updatedWord(at, '2027-01-02'), updatedWord(null, '2026-12-10')], ['Updated today', 'Updated Dec 10', 'Updated Dec 10, 2026', '']);
 }
 
 // School email

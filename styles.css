@@ -562,6 +562,26 @@ h2 {
 .school-line li { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .school-line li b { font-weight: 600; margin-right: 4px; }
 .school-line.is-off { display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; flex-wrap: wrap; }
+.editor textarea { width: 100%; min-height: 72px; padding: 8px 10px; border: 1px solid var(--contour-2); border-radius: 9px; background: var(--paper); line-height: 1.45; resize: vertical; }
+.life-editor { width: min(640px, 100%); }
+.day-chip.fw-chip span { width: auto; padding: 0 12px; white-space: nowrap; }
+.fw-types { gap: 8px; }
+.fw-types .hint { margin: 0; }
+.opt-tag { font-weight: 500; color: var(--ink-3); }
+.life-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }
+.life-card { display: flex; flex-direction: column; gap: 6px; padding: 12px 14px; border: 1px solid var(--contour); border-radius: 10px; }
+.life-card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.life-card h3 { margin: 0; font-size: 1rem; }
+.life-card .hint { margin: 0; }
+.life-text p { margin: 0 0 6px; }
+.life-text p:last-child { margin-bottom: 0; }
+.fw-group { margin-top: 14px; }
+.fw-group h3 { margin: 0 0 6px; font-size: .9rem; color: var(--ink-2); text-transform: uppercase; letter-spacing: .04em; }
+.fw-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.fw-item { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 10px 12px; border: 1px solid var(--contour); border-radius: 10px; }
+.fw-body { min-width: 0; display: grid; gap: 4px; }
+.fw-item h4 { margin: 0; font-size: 1rem; }
+.fw-life { display: grid; gap: 2px; margin-top: 2px; }
 .page-today .money-line { margin: 0 0 18px; }
 .afford-inputs { display: flex; flex-wrap: wrap; gap: 0 18px; }
 .afford-result p { margin: 0 0 8px; }

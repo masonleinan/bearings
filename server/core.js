@@ -19,7 +19,7 @@
 //   link/claim   { proof }                      -> { iv, ct }           used by the new device, no token yet
 //   reset        { token }                      -> { ok }               erases everything; the server is unclaimed again
 
-export const STORES = ['categories', 'tasks', 'events', 'settings', 'accounts', 'transactions', 'moneyCats', 'moneyRules', 'moneyPlans'];
+export const STORES = ['categories', 'tasks', 'events', 'settings', 'accounts', 'transactions', 'moneyCats', 'moneyRules', 'moneyPlans', 'life'];
 export const PAGE = 500; // records per pull
 export const MAX_PUSH = 500; // records per push
 export const LINK_MINUTES = 10;
