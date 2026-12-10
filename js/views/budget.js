@@ -6,6 +6,7 @@ import {
   INCOME, TRANSFER, moneyCategories, isFixed, budgetFor, monthSummary, sortKey, autoSort, guessOtherAccount, currentBalance,
 } from '../budget.js';
 import { setAsideTotal } from '../plans.js';
+import { moneyLine } from './afford.js';
 import { fmtMoney, fmtSigned, parseMoney } from '../money.js';
 import { esc, onAction, openDialog, closeDialog, rerender } from '../ui.js';
 import { icon } from '../icons.js';
@@ -159,6 +160,7 @@ export function budgetBlock(ctx) {
       ${anyBudget ? `<div><dt>Budgeted</dt><dd>${fmtMoney(budgeted)}</dd></div>` : ''}
       ${month === current && aside ? `<div><dt>Set aside</dt><dd>${fmtMoney(aside)}</dd></div>` : ''}
     </dl>
+    ${month === current ? moneyLine(ctx) : ''}
     ${waiting ? `<div class="bud-notice">
         <span>${plural(waiting, 'transaction')} ${waiting === 1 ? "isn't" : "aren't"} sorted yet${s.unsorted ? `, ${s.unsorted.toLocaleString('en-US')} of ${s.unsorted === 1 ? 'it' : 'them'} this month` : ''}.</span>
         <button class="btn small primary" data-action="budget-sort">Sort them</button>
@@ -270,7 +272,12 @@ function editDialog() {
       const isNew = id.startsWith('new-');
       const c = isNew ? { id: uid(), name, kind: r.dataset.kind, budgets: {} } : list.find((x) => x.id === id);
       const budgets = { ...(c.budgets || {}) };
-      if (c.kind === 'spend' && (isNew ? amount != null : budgetFor(c, month) !== amount)) budgets[month] = amount;
+      if (c.kind === 'spend' && (isNew ? amount != null : budgetFor(c, month) !== amount)) {
+        budgets[month] = amount;
+        // From this month on, so a later month's amount (like one put back after a
+        // one-month move) gives way to it.
+        for (const k of Object.keys(budgets)) if (k > month) delete budgets[k];
+      }
       const next = { id: c.id, name, kind: c.kind, order, budgets };
       order++;
       const same = !isNew && c.name === name && c.order === next.order && JSON.stringify(c.budgets || {}) === JSON.stringify(budgets);

@@ -24,8 +24,9 @@ import {
 } from './budget.js';
 import {
   billKey, keyMatches, billDates, billCycle, findBills, plannedMonths, plannedFor, goalShares, goalSaved, goalMonthly,
-  reminders, setAsideTotal,
+  reminders, setAsideTotal, plannedHeld, monthsAfter, weeklyReady,
 } from './plans.js';
+import { moneyPicture, checkPurchase, fitsOn, findPay, suggestWeekly } from './afford.js';
 
 const results = [];
 function eq(name, actual, expected) {
@@ -402,6 +403,47 @@ eq('planned expense reminded, and paid once its task is checked off', [
   remind([car], [], [], '2026-12-09')[0], remind([car], [], [task({ reminderKey: 'plan|c1', doneAt: 5 })], '2026-12-09')],
   [[['plan|c1', 'Pay Car registration', '2026-12-11']], [[], ['plan|c1']]]);
 eq('set aside this month adds planned and goals', setAsideTotal([reg, { ...g('a', 'sav'), by: '2027-05-31' }], () => 40000, '2026-12-09'), 1000 + 10000);
+
+// Planned expenses: weekly, and taking from one
+const wk = { kind: 'planned', amount: 10000, weekly: 2500, start: '2026-12-28', date: '2027-01-18', from: '2026-12' };
+eq('weekly: set aside week by week, ready on the last week', [plannedFor(wk, '2026-12'), plannedFor(wk, '2027-01'), plannedHeld(wk, '2026-12'), weeklyReady('2026-12-28', 10000, 2500)],
+  [2500, 7500, 2500, '2027-01-18']);
+const took = { ...reg, date: '2027-03-15', taken: 3000, takenIn: '2026-12' };
+eq('taken from a planned expense is made up over the months after', [plannedFor(took, '2027-01'), plannedHeld(took, '2026-12'), plannedHeld(took, '2027-02'), monthsAfter(took, '2026-12'), monthsAfter(took, '2027-02')],
+  [5500, 1000, 12000, 2, 0]);
+
+// Can I afford it?
+const aAccts = [
+  { id: 'chk', name: 'ICCU Checking', kind: 'checking', lastImportAt: 1, balance: { amount: 100000, asOf: '2026-12-09', by: 'file', setAt: 1 } },
+  { id: 'crd', name: 'Visa', kind: 'card', lastImportAt: 1, balance: { amount: -20000, asOf: '2026-12-09', by: 'file', setAt: 1 } },
+  { id: 'sav', name: 'Savings', kind: 'savings', lastImportAt: 1, balance: { amount: 50000, asOf: '2026-12-09', by: 'file', setAt: 1 } },
+];
+const aTx = [
+  tx('a1', 'chk', '2026-11-03', 165000, 'PAYROLL ACME'), tx('a2', 'chk', '2026-11-17', 165000, 'PAYROLL ACME'), tx('a3', 'chk', '2026-12-03', 165000, 'PAYROLL ACME'),
+  tx('a4', 'chk', '2026-12-05', -6000, 'TARGET', { categoryId: 'mc-9' }),
+  tx('a5', 'chk', '2026-12-01', -95000, 'SUNRIDGE RENT', { categoryId: 'mc-3' }), tx('a6', 'chk', '2026-11-15', -5000, 'VERIZON'),
+];
+const aPlans = [
+  { id: 'r', kind: 'bill', name: 'Rent', amount: 95000, varies: false, repeat: { unit: 'month', every: 1 }, from: '2026-12-01', key: 'sunridge' },
+  { id: 'v', kind: 'bill', name: 'Phone', amount: 5000, varies: false, repeat: { unit: 'month', every: 1 }, from: '2026-11-15', key: 'verizon' },
+  { id: 'p', kind: 'planned', name: 'Car registration', amount: 12000, date: '2027-03-15', from: '2026-12', doneAt: null },
+  { id: 'g', kind: 'goal', name: 'Emergency', target: 100000, accountId: 'sav', share: null, by: '2027-05-31' },
+];
+const aCats = moneyCategories([{ id: 'mc-9', budgets: { '2026-12': 10000 } }, { id: 'mc-10', budgets: { '2026-12': 5000 } }]);
+const aData = { accounts: aAccts, txns: aTx, plans: aPlans, cats: aCats, tasks: [] };
+const pic = moneyPicture(aData, '2026-12-09');
+eq('to spare: everyday balances less bills due, planned and goals', [pic.balance, pic.billsDue, pic.planned, pic.toGoals, pic.spare], [80000, 5000, 4000, 8334, 62666]);
+eq('left to spend is the smaller of budgets left and to spare', [pic.catLeft.get('mc-9'), pic.budgetLeft, pic.leftToSpend, pic.dueThisWeek], [4000, 9000, 9000, 1]);
+const shop = aCats.find((c) => c.id === 'mc-9');
+const other = aCats.find((c) => c.id === 'mc-11');
+eq('fits, short on budget, short on both', [checkPurchase(pic, shop, 3000), checkPurchase(pic, shop, 7000).short, [checkPurchase(pic, shop, 70000).catShort, checkPurchase(pic, shop, 70000).cashShort]],
+  [{ fits: true, left: 4000, catShort: 0, cashShort: 0, short: 0 }, 3000, [66000, 7334]]);
+const pays = findPay(aTx, aAccts, '2026-12-09');
+eq('pay every two weeks is found', pays.map((p) => [p.key, p.amount, p.days, p.last]), [['payroll acme', 165000, 14, '2026-12-03']]);
+eq('fits when: the budget starts over, the next payday, or not by waiting', [
+  fitsOn(pic, aData, shop, 7000, pays), fitsOn(pic, aData, other, 70000, pays), fitsOn(pic, aData, other, 70000, []), fitsOn(pic, aData, shop, 70000, pays)],
+  ['2027-01-01', '2026-12-17', null, null]);
+eq('weekly suggestion in whole $5', [suggestWeekly(7000), suggestWeekly(100), suggestWeekly(70000)], [2000, 500, 17500]);
 
 async function cryptoChecks() {
   const bytes = cx.randomBytes(20);

@@ -45,6 +45,16 @@ and gets a reminder task the same way. Savings goals are tracked by an account's
 split between goals that share an account. The month's setting aside shows beside the budget.
 Reminder tasks get ids made from the bill and due date, so two devices never add the same one twice.
 
+"Can I afford it?" (on Today and in the budget) says a purchase fits when its category has that
+much left this month, if it has a budget, and the everyday accounts (checking, cards, other)
+have that much to spare: their balances less the bills still due this month, what should be
+set aside for planned expenses by now, and this month's share toward goals. Pay not yet in
+isn't counted. When it doesn't fit, it shows how far short it is and ways to make it fit: wait
+until the date it would (when the category's budget starts over, or after the paydays Bearings
+recognizes from regular deposits), set aside an amount each week (saved as a planned expense),
+move budget from another category for this month only, or take from what's set aside for a
+planned expense (made up over its remaining months). Nothing changes until you pick one.
+
 ## How your data is protected
 
 - Every record is encrypted with AES-GCM-256 before it's written to the browser's storage.

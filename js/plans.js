@@ -138,18 +138,52 @@ export function findBills(txns, accounts, plans, today) {
 
 /* ---------- Planned expenses ---------- */
 
+// "2026-12" for a month index.
+export const monthKey = (i) => `${Math.floor(i / 12)}-${String((i % 12) + 1).padStart(2, '0')}`;
+
 // Months of setting aside: from the month you planned it up to the month before it's due,
 // or just the one month when it's due the month you plan it.
 export const plannedMonths = (p) => Math.max(1, monthIndex(p.date) - monthIndex(p.from));
 export const plannedMonthly = (p) => Math.ceil(p.amount / plannedMonths(p));
+const lastMonth = (p) => monthIndex(p.from) + plannedMonths(p) - 1;
+
+// Money taken from a planned expense to make a purchase fit (taken, in month takenIn) is made
+// up over its months after that one.
+const extraOf = (p) => (p.taken && p.takenIn ? Math.ceil(p.taken / Math.max(1, lastMonth(p) - monthIndex(p.takenIn))) : 0);
+
+// One set aside weekly (weekly, from the day start) has a week k for k = 0, 1, ... until it's all there.
+const weeksOf = (p) => {
+  const out = [];
+  for (let k = 0; k * p.weekly < p.amount && k < 520; k++) out.push({ day: addDays(p.start, 7 * k), cents: Math.min(p.weekly, p.amount - k * p.weekly) });
+  return out;
+};
 
 // What a planned expense asks you to set aside in `month` ("2026-12").
 export function plannedFor(p, month) {
   if (p.deleted || p.doneAt) return 0;
+  if (p.weekly) return weeksOf(p).filter((w) => w.day.slice(0, 7) === month).reduce((n, w) => n + w.cents, 0);
   const m = monthIndex(month);
-  const start = monthIndex(p.from);
-  return m >= start && m < start + plannedMonths(p) ? plannedMonthly(p) : 0;
+  if (m < monthIndex(p.from) || m > lastMonth(p)) return 0;
+  return plannedMonthly(p) + (p.takenIn && m > monthIndex(p.takenIn) ? extraOf(p) : 0);
 }
+
+// What should be set aside for it by the end of `month`, less anything taken from it.
+export function plannedHeld(p, month) {
+  if (p.deleted || p.doneAt) return 0;
+  let sum = 0;
+  if (p.weekly) {
+    for (const w of weeksOf(p)) if (w.day.slice(0, 7) <= month) sum += w.cents;
+  } else {
+    for (let m = monthIndex(p.from); m <= Math.min(monthIndex(month), lastMonth(p)); m++) sum += plannedFor(p, monthKey(m));
+  }
+  return Math.max(0, Math.min(p.amount, sum - (p.taken || 0)));
+}
+
+// Months left after `month` to make up what's taken; 0 means nothing can be taken from it.
+export const monthsAfter = (p, month) => (p.weekly || p.doneAt ? 0 : Math.max(0, lastMonth(p) - monthIndex(month)));
+
+// The date a weekly setting aside has all of it: the day its last week is set aside.
+export const weeklyReady = (start, amount, weekly) => addDays(start, 7 * (Math.ceil(amount / weekly) - 1));
 
 /* ---------- Savings goals ---------- */
 

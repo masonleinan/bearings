@@ -549,6 +549,23 @@ h2 {
 .found-row input { min-width: 0; font-weight: 650; }
 .found-what { grid-column: 1 / -1; color: var(--ink-2); font-size: .88rem; font-variant-numeric: tabular-nums; }
 .found-acts { grid-column: 2; grid-row: 1; display: flex; gap: 6px; }
+.money-line { display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; flex-wrap: wrap; margin: 0 0 12px; padding: 10px 12px; border: 1px solid var(--contour); border-radius: 10px; }
+.money-line a { color: inherit; text-decoration: none; }
+.money-line a:hover b { text-decoration: underline; }
+.money-line b { font-variant-numeric: tabular-nums; }
+.money-line.is-over b { color: var(--danger); }
+.page-today .money-line { margin: 0 0 18px; }
+.afford-inputs { display: flex; flex-wrap: wrap; gap: 0 18px; }
+.afford-result p { margin: 0 0 8px; }
+.afford-answer { font-size: 1.15rem; font-weight: 700; }
+.afford-answer.is-yes { color: var(--in, #1E7B45); }
+.afford-answer.is-no { color: var(--danger); }
+.ways { display: flex; flex-direction: column; gap: 10px; margin: 6px 0 12px; }
+.way { display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; flex-wrap: wrap; padding: 10px 12px; border: 1px solid var(--contour); border-radius: 10px; }
+.way p { margin: 0; flex: 1 1 240px; }
+.way select { max-width: 100%; }
+.money-input.small { width: 84px; }
+.afford-done { font-weight: 600; }
 .sort-status { margin: 0; font-weight: 600; }
 .sort-status:empty { display: none; }
 .sort-rows { display: flex; flex-direction: column; border-top: 1px solid var(--contour); }

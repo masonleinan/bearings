@@ -4,7 +4,7 @@
 import { state, save, saveMany, live, stableId, getStatus, recordingNow } from '../store.js';
 import {
   LEAD_DAYS, billKey, billCycle, findBills, plannedFor, plannedMonthly, plannedMonths, goalShares, goalSaved,
-  goalMonthly, reminders, monthIndex,
+  goalMonthly, reminders, monthIndex, monthKey,
 } from '../plans.js';
 import { currentBalance } from '../budget.js';
 import { fmtMoney, parseMoney } from '../money.js';
@@ -323,7 +323,8 @@ function plannedRow(p, today) {
   if (paid) status = 'Paid';
   else if (late) status = `Was due ${shortDate(p.date, today)}`;
   else status = `Due ${shortDate(p.date, today)}`;
-  if (!paid && monthly) status += plannedMonths(p) === 1 ? `, set aside ${fmtMoney(monthly)} this month` : `, ${fmtMoney(monthly)} a month to set aside`;
+  if (!paid && p.weekly) status += `, ${fmtMoney(p.weekly)} a week to set aside`;
+  else if (!paid && monthly) status += plannedMonths(p) === 1 ? `, set aside ${fmtMoney(monthly)} this month` : `, ${fmtMoney(monthly)} a month to set aside`;
   const mark = !paid && diffDays(today, p.date) <= LEAD_DAYS
     ? ` <button class="link" data-action="plan-paid" data-id="${esc(p.id)}">Mark paid</button>`
     : '';
@@ -433,6 +434,10 @@ function plannedDialog(p) {
       out.textContent = '';
       return;
     }
+    if (p?.weekly) {
+      out.textContent = `${fmtMoney(p.weekly)} a week, from ${shortDate(p.start, today)}.`;
+      return;
+    }
     const draft = { amount: Math.abs(cents), date: f.date.value, from };
     const n = plannedMonths(draft);
     out.textContent = f.date.value < today
@@ -465,10 +470,7 @@ function plannedDialog(p) {
   if (!p) f.name.focus();
 }
 
-function addMonths(month, n) {
-  const i = monthIndex(month) + n;
-  return `${Math.floor(i / 12)}-${String((i % 12) + 1).padStart(2, '0')}`;
-}
+const addMonths = (month, n) => monthKey(monthIndex(month) + n);
 
 onAction('goal-add', () => goalDialog(null));
 onAction('goal-edit', (el) => {

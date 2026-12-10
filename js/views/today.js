@@ -11,6 +11,7 @@ import { esc, onAction, toast } from '../ui.js';
 import { icon } from '../icons.js';
 import { openTaskEditor } from '../editors.js';
 import { withUndo } from '../undo.js';
+import { moneyLine } from './afford.js';
 
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
@@ -97,6 +98,8 @@ export function render(ctx) {
         <button class="btn primary" data-action="add-task">${icon('plus')}Add task</button>
       </div>
     </header>
+
+    ${moneyLine(ctx, { today: true })}
 
     ${missed.length ? `<section class="block missed" aria-labelledby="h-missed">
       <h2 id="h-missed">Missed</h2>
