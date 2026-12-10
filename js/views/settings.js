@@ -13,6 +13,7 @@ import { MIN_PASSPHRASE, newPassphraseError, recoveryKeyBlock } from './lock.js'
 import * as sync from '../sync.js';
 import * as google from '../google.js';
 import { SCHOOL_SEARCH, cleanLabel } from '../school.js';
+import * as notify from '../notify.js';
 
 const LOCK_AFTER = [1, 5, 15, 30, 60];
 const minutesLabel = (m) => (m === 60 ? '1 hour' : m === 1 ? '1 minute' : `${m} minutes`);
@@ -56,6 +57,43 @@ function syncBlock() {
               `<button class="btn primary" data-action="set-sync-on">Turn on sync</button>`)}
       </ul>
       <p class="hint">Your sync server: ${esc(sync.serverName())}</p>
+    </section>`;
+}
+
+function notifyBlock() {
+  if (!sync.available()) return '';
+  const n = notify.status();
+  const kinds = notify.kindsOf(state.settings);
+  let note;
+  let control = '';
+  if (!n.supported) note = n.needsHomeScreen
+    ? 'On an iPhone, notifications work once Bearings is on your home screen: in Safari, tap Share, then Add to Home Screen, and open Bearings from there.'
+    : "This browser can't show notifications from Bearings.";
+  else if (n.needsHomeScreen) note = 'On an iPhone, notifications work once Bearings is on your home screen: in Safari, tap Share, then Add to Home Screen, and open Bearings from there.';
+  else if (!n.syncOn) note = 'Off. Turn on sync first: reminders come from your sync server, so they arrive while Bearings is closed.';
+  else if (n.on) {
+    note = n.permission === 'granted'
+      ? 'On for this device. Reminders arrive while the browser is running, even with Bearings closed.'
+      : 'On, but this browser has stopped allowing notifications from Bearings. Allow them again in the browser\'s site settings.';
+  } else if (n.permission === 'denied') note = 'Blocked in this browser. Allow notifications for Bearings in the browser\'s site settings, then turn them on here.';
+  else note = n.anyOn ? 'Off on this device. They\'re on for another of your devices.' : 'Off.';
+  if (n.supported && !n.needsHomeScreen && n.syncOn) {
+    control = n.on
+      ? `${row('Send a test', 'Sends one notification to this device through your sync server, to check the whole path.',
+          `<button class="btn" data-action="set-notify-test">Send a test</button>`)}
+        ${row('Turn off on this device', 'This device stops getting notifications. Your other devices keep theirs.',
+          `<button class="btn" data-action="set-notify-off">Turn off</button>`)}`
+      : row('Turn on for this device', 'Your browser asks for your OK first.',
+          `<button class="btn primary" data-action="set-notify-on">Turn on</button>`);
+  }
+  const choices = notify.KINDS.map((k) => `<label class="opt"><input type="checkbox" data-change="set-notify-kind" value="${k.key}" ${kinds[k.key] ? 'checked' : ''}>
+      <span><b>${esc(k.label)}</b> ${esc(k.text)}</span></label>`).join('');
+  return `<section class="block">
+      <h2>Notifications</h2>
+      <p class="set-note ${n.problem || (n.on && n.permission !== 'granted') ? 'is-warn' : ''}" id="notify-state">${esc(n.problem || note)}</p>
+      ${control ? `<ul class="set-list">${control}</ul>` : ''}
+      <fieldset class="notify-kinds"><legend>What sends a notification</legend>${choices}</fieldset>
+      <p class="hint">Notifications are a short nudge with no details, such as "A bill is due tomorrow", since they show on a locked screen. Your sync server keeps only when each one is due; the words are sealed so it can't read them. Bearings works out the next 14 days of reminders whenever it's open.</p>
     </section>`;
 }
 
@@ -155,7 +193,7 @@ export function render() {
 
   return `<section class="page page-settings">
     <header class="page-head">
-      <div><h1>Settings</h1><p class="lede">Calendar, locking, ${sync.available() ? 'sync, ' : ''}backups and privacy.</p></div>
+      <div><h1>Settings</h1><p class="lede">Calendar, locking, ${sync.available() ? 'sync, notifications, ' : ''}backups and privacy.</p></div>
       <div class="head-actions"><button class="btn" data-action="set-lock">${icon('lock')}Lock now</button></div>
     </header>
 
@@ -187,6 +225,8 @@ export function render() {
     </section>
 
     ${syncBlock()}
+
+    ${notifyBlock()}
 
     ${googleBlock()}
 
@@ -412,7 +452,11 @@ onAction('set-erase', () => {
 
 onAction('form:set-erase', async (form) => {
   if (!form.elements.sure.checked) return setError(form, 'Tick the box to confirm.');
-  const ok = await busy(form, 'Erasing...', () => wipeDevice());
+  const ok = await busy(form, 'Erasing...', async () => {
+    if (notify.status().on) await notify.turnOffHere().catch(() => {});
+    await notify.forgetHere();
+    await wipeDevice();
+  });
   if (ok) location.replace(location.pathname);
 });
 
@@ -433,6 +477,56 @@ onAction('form:set-sync-on', async (form) => {
     closeDialog();
     rerender();
     toast('Sync is on');
+    notify.refresh();
+  }
+});
+
+/* ---------- Notifications ---------- */
+
+onAction('set-notify-on', async (el) => {
+  const asking = notify.turnOnHere(); // asks for permission now, while it's still the click
+  el.disabled = true;
+  try {
+    await asking;
+    toast('Notifications are on for this device');
+  } catch (err) {
+    toast(errorText(err));
+  } finally {
+    el.disabled = false;
+    rerender();
+  }
+});
+
+onAction('set-notify-off', async (el) => {
+  el.disabled = true;
+  try {
+    await notify.turnOffHere();
+    toast('Notifications are off on this device');
+  } catch (err) {
+    toast(errorText(err));
+  } finally {
+    el.disabled = false;
+    rerender();
+  }
+});
+
+onAction('set-notify-test', async (el) => {
+  el.disabled = true;
+  try {
+    await notify.sendTest();
+    toast('Sent. It should show in a few seconds.');
+  } catch (err) {
+    toast(errorText(err));
+  } finally {
+    el.disabled = false;
+  }
+});
+
+onAction('change:set-notify-kind', async (el) => {
+  try {
+    await notify.setKinds({ [el.value]: el.checked });
+  } catch (err) {
+    toast(errorText(err));
   }
 });
 
@@ -477,7 +571,11 @@ onAction('set-sync-off', () => {
 
 onAction('form:set-sync-off', async (form) => {
   const erase = form.elements.erase.checked;
-  const ok = await busy(form, erase ? 'Erasing...' : 'Turning off...', () => sync.turnOff({ erase }));
+  const ok = await busy(form, erase ? 'Erasing...' : 'Turning off...', async () => {
+    // The server forgets this device's notifications first, while it still can.
+    if (notify.status().on) await notify.turnOffHere().catch(() => {});
+    await sync.turnOff({ erase });
+  });
   if (ok) {
     closeDialog();
     rerender();

@@ -17,6 +17,7 @@ import * as gate from './views/lock.js';
 import { init, subscribe, getStatus, lock, state } from './store.js';
 import * as sync from './sync.js';
 import * as google from './google.js';
+import * as notify from './notify.js';
 import { esc, runAction, setRenderer, takePendingFocus, dialog, closeDialog } from './ui.js';
 import { icon } from './icons.js';
 import { todayKey, nowMinutes } from './dates.js';
@@ -178,7 +179,8 @@ subscribe(render);
 let syncText = '';
 const redrawSettings = () => {
   if (routeName() !== 'settings' || gate.active() || dlg.open) return;
-  const text = `${sync.describe()}|${google.describe()}|${google.describeAlerts()}|${google.describeSchool()}`;
+  const n = notify.status();
+  const text = `${sync.describe()}|${google.describe()}|${google.describeAlerts()}|${google.describeSchool()}|${n.on}|${n.problem}`;
   if (text === syncText) return;
   syncText = text;
   const a = document.activeElement;
@@ -187,6 +189,7 @@ const redrawSettings = () => {
 };
 sync.subscribe(redrawSettings);
 google.subscribe(redrawSettings);
+notify.subscribe(redrawSettings);
 
 // Today shows unread school email. Redraw it when that changes, unless something there is in use.
 let schoolText = '';
@@ -211,6 +214,7 @@ const slow = setTimeout(() => {
 
 init()
   .then(() => sync.init())
+  .then(() => notify.init())
   .then(() => google.init())
   .then(() => {
     clearTimeout(slow);

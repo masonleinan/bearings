@@ -1043,3 +1043,10 @@ body.gated main { display: grid; justify-items: center; align-content: start; pa
 .filter-steps summary { cursor: pointer; color: var(--ink); font-weight: 600; }
 .filter-steps .steps { margin: 10px 0 8px; }
 .filter-steps code { overflow-wrap: anywhere; }
+
+/* Settings: which reminders send a notification */
+.notify-kinds { border: 0; margin: 12px 0 0; padding: 0; display: grid; gap: 2px; }
+.notify-kinds legend { font-weight: 600; margin-bottom: 6px; padding: 0; }
+.notify-kinds .opt { align-items: flex-start; flex-wrap: nowrap; }
+.notify-kinds .opt input { margin-top: 3px; flex: none; }
+.notify-kinds .opt b { font-weight: 600; }

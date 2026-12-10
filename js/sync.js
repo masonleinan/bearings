@@ -130,6 +130,17 @@ function plain(err) {
   return new store.Problem(`The sync server didn't accept that (${code}). Try again in a minute.`);
 }
 
+// Other requests to the sync server, such as notifications. Needs sync on.
+export async function serverCall(route, body) {
+  if (!available() || !st.on) throw new store.Problem('Turn on sync first.');
+  if (!token) token = await store.syncToken();
+  try {
+    return await call(route, body);
+  } catch (err) {
+    throw plain(err);
+  }
+}
+
 /* ---------- Syncing ---------- */
 
 export function syncNow() {

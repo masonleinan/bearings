@@ -175,3 +175,25 @@ Python copy of it for local use, and the two have to stay in step. Its address i
 `js/config.js` and in `connect-src` in `index.html`. `tests.html?server=live` checks it, but
 only while no Bearings uses it yet: it claims the server and then erases it.
 
+
+## Notifications
+
+Reminders come from the sync server, so they arrive while Bearings is closed (on a laptop,
+while the browser is running; on an iPhone, once Bearings is on the home screen). Turn them on
+per device in Settings; sync has to be on.
+
+While Bearings is open and unlocked, it works out the next 14 days of reminders (`js/notify.js`)
+and sends the list, replacing the last one, whenever something changes: the morning check-in,
+1 hour before each event and time-sensitive task, once more 30 minutes after a time-sensitive
+task's time ends if it isn't checked off, the morning before an unpaid bill is due, and the drift
+check 3 days out (pushed back each time Bearings is opened). Each kind can be turned off.
+
+Each reminder's words are a short nudge with no details, sealed with AES-GCM under a key the
+devices share through sync, so the server holds only when each one is due. The service worker
+keeps a copy of that key in its own small database (`bearings-notify`) to show the words.
+
+The server (`server/core.js`, `server/push.js`) keeps each device's push address and the list,
+and its Durable Object alarm sends what's due as Web Push (RFC 8291 encryption, RFC 8292 VAPID
+with a key pair it makes for itself). A reminder goes out once; one more than an hour late is
+dropped. It only sends to known push services (Google, Apple, Microsoft, Mozilla). The local
+stand-in stores the list but sends nothing; `/sync/notify/peek` shows what it holds.

@@ -2,6 +2,11 @@
 
 It answers the same requests the same way as server/core.js; keep the two in step.
 Everything is kept in memory, so restarting serve.py starts the server over.
+
+Notifications: the routes answer like the real server, but nothing is sent, since sending
+needs encryption Python's standard library doesn't have. What would be sent can be read at
+/sync/notify/peek, for trying things on the laptop. notify/key gives a fixed public key, so a
+browser can subscribe; pushes for it never come.
 """
 
 import hashlib
@@ -17,6 +22,11 @@ MAX_PUSH = 500
 LINK_MINUTES = 10
 LINK_TRIES = 5
 MAX_BODY = 8 * 1024 * 1024
+MAX_REMINDERS = 500
+MAX_DEVICES = 10
+# A valid P-256 public key (the example in RFC 8291), so browsers accept it to subscribe.
+STANDIN_KEY = "BP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A8"
+NOTIFY_ROUTES = ("notify/key", "notify/on", "notify/off", "notify/plan", "notify/test")
 B64 = re.compile(r"^[A-Za-z0-9+/_-]+={0,2}$")
 
 
@@ -64,7 +74,9 @@ class SyncStandIn:
             if not _text(body.get("proof"), 200):
                 return 400, {"error": "bad-request"}
             return self._claim_link(_sha(body["proof"]), now)
-        if route not in ("claim", "pull", "push", "link", "reset"):
+        if route == "notify/peek":
+            return 200, {"subs": self.meta.get("subs", {}), "plan": self.meta.get("plan", []), "queue": self.meta.get("queue", [])}
+        if route not in ("claim", "pull", "push", "link", "reset") + NOTIFY_ROUTES:
             return 404, {"error": "not-found"}
         if not _text(body.get("token"), 200):
             return 401, {"error": "no-token"}
@@ -110,10 +122,55 @@ class SyncStandIn:
             self.meta["link"] = {"proof": _sha(body["proof"]), "iv": body["iv"], "ct": body["ct"], "expires": expires, "tries": 0}
             return 200, {"ok": True, "expires": expires}
 
+        if route.startswith("notify/"):
+            return self._notify(route, body, now)
+
         # reset
         self.records.clear()
-        for k in ("owner", "link", "epoch"):
+        for k in ("owner", "link", "epoch", "subs", "plan", "queue"):
             self.meta.pop(k, None)
+        return 200, {"ok": True}
+
+    def _notify(self, route, body, now):
+        def sealed(r):
+            return isinstance(r, dict) and _b64(r.get("iv"), 64) and _b64(r.get("ct"), 4000)
+
+        if route == "notify/key":
+            return 200, {"key": STANDIN_KEY}
+        if route == "notify/plan":
+            items = body.get("items")
+            ok = isinstance(items, list) and len(items) <= MAX_REMINDERS and all(
+                sealed(r) and _text(r.get("id"), 120) and isinstance(r.get("at"), int) and not isinstance(r.get("at"), bool) and r["at"] > 0
+                for r in items
+            )
+            if not ok:
+                return 400, {"error": "bad-request"}
+            self.meta["plan"] = [{"id": r["id"], "at": r["at"], "iv": r["iv"], "ct": r["ct"]} for r in items]
+            return 200, {"ok": True, "count": len(items)}
+        device = body.get("device")
+        if not _text(device, 64):
+            return 400, {"error": "bad-request"}
+        subs = self.meta.setdefault("subs", {})
+        if route == "notify/on":
+            sub = body.get("sub")
+            if not isinstance(sub, dict) or not _text(sub.get("endpoint"), 1000) or not str(sub.get("endpoint")).startswith("https://") \
+                    or not _b64(sub.get("p256dh"), 120) or not _b64(sub.get("auth"), 40):
+                return 400, {"error": "bad-request"}
+            if device not in subs and len(subs) >= MAX_DEVICES:
+                return 409, {"error": "too-many"}
+            subs[device] = {"endpoint": sub["endpoint"], "p256dh": sub["p256dh"], "auth": sub["auth"], "at": now}
+            return 200, {"ok": True}
+        if route == "notify/off":
+            subs.pop(device, None)
+            return 200, {"ok": True}
+        # test
+        if device not in subs:
+            return 404, {"error": "not-on"}
+        if not sealed(body):
+            return 400, {"error": "bad-request"}
+        queue = self.meta.setdefault("queue", [])
+        queue.append({"id": f"test:{int(now)}", "at": int(now), "iv": body["iv"], "ct": body["ct"], "to": device})
+        del queue[:-10]
         return 200, {"ok": True}
 
     def _claim_link(self, proof, now):

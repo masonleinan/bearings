@@ -4,9 +4,15 @@
 // The Worker answers the browser and hands each request to one Durable Object, which keeps
 // the encrypted records in its own small SQLite database and handles one request at a time.
 // What each request does is in core.js.
+//
+// Reminders go out from the Durable Object's alarm: after any change to them, the alarm is set
+// for the next one due, and when it goes off it sends what's due and sets itself again.
 
 import { DurableObject } from 'cloudflare:workers';
-import { handle } from './core.js';
+import { handle, nextDue, takeDue, deliver, webPush } from './core.js';
+
+// Says whose server is sending, as push services ask. The site, not anyone's email address.
+const CONTACT = 'https://masonleinan.github.io/bearings/';
 
 // Pages that may talk to this server: the live site, and local copies for testing.
 const ORIGINS = ['https://masonleinan.github.io', 'http://localhost:5173', 'http://127.0.0.1:5173'];
@@ -74,8 +80,22 @@ export class SyncSpace extends DurableObject {
     this.db = new SqlDb(ctx.storage);
   }
 
-  fetch(request) {
-    return handle(request, this.db);
+  async fetch(request) {
+    const res = await handle(request, this.db);
+    if (/\/sync\/(notify\/|reset)/.test(new URL(request.url).pathname)) await this.schedule();
+    return res;
+  }
+
+  async schedule() {
+    const at = nextDue(this.db);
+    if (at === null) await this.ctx.storage.deleteAlarm();
+    else await this.ctx.storage.setAlarm(Math.max(at, Date.now() + 1000));
+  }
+
+  async alarm() {
+    const due = takeDue(this.db, Date.now());
+    if (due.due.length) await deliver(this.db, due, webPush(this.db, CONTACT));
+    await this.schedule();
   }
 }
 

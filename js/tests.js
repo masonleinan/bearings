@@ -12,7 +12,9 @@ import {
 import * as cx from './crypto.js';
 import { ruleOf, occursOn, nextOn, addUnits, describeRule, nextTask, monthChoices } from './repeat.js';
 import { pick } from './merge.js';
-import { handle, MemoryDb, PAGE, LINK_TRIES } from '../server/core.js';
+import { handle, MemoryDb, PAGE, LINK_TRIES, nextDue, takeDue, deliver, LATE_LIMIT } from '../server/core.js';
+import { encryptFor, decryptAs, vapidHeader, newVapidKeys, b64url, fromB64url, pushHostOk } from '../server/push.js';
+import { reminderList, seal, unseal, TEXTS } from './notify.js';
 import { LIVE_SYNC_URL } from './config.js';
 import {
   parseMoney, fmtMoney, fmtSigned, parseDate, readCsv, findHeader, guessColumns, guessFromRows, csvItems, isOfx, readOfx,
@@ -900,11 +902,124 @@ async function sendToLive(route, body) {
   eq('unread count in words', [unreadText(1), unreadText(4)], ['1 unread school email', '4 unread school emails']);
 }
 
+/* ---------- Notifications ---------- */
+
+// Web Push encryption, against the example in RFC 8291 (Appendix A), then a round trip.
+async function pushChecks() {
+  const sub = { p256dh: 'BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4', auth: 'BTBZMqHH6r4Tts7J_aSIgg' };
+  const uaPrivate = fromB64url('q1dXpw3UpT5VOmu_cf_v6ih07Aems3njxI-JWgLcM94');
+  const fixed = {
+    privateKey: fromB64url('yfWPiYE-n46HLnH0KqZOF1fJJU3MYrct3AELtAQ-oRw'),
+    publicKey: fromB64url('BP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A8'),
+    salt: fromB64url('DGv6ra1nlYgDCS1FRnbzlw'),
+  };
+  const text = 'When I grow up, I want to be a watermelon';
+  const out = await encryptFor(sub, text, fixed);
+  eq('push: matches the RFC 8291 example', b64url(out),
+    'DGv6ra1nlYgDCS1FRnbzlwAAEABBBP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A_yl95bQpu6cVPTpK4Mqgkf1CXztLVBSt2Ks3oZwbuwXPXLWyouBWLVWGNWQexSgSxsj_Qulcy4a-fN');
+  eq('push: the browser can read it', await decryptAs(uaPrivate, sub, out), text);
+  const random = await encryptFor(sub, '{"id":"x"}');
+  eq('push: a fresh key each time, still readable', [await decryptAs(uaPrivate, sub, random), b64url(random.slice(0, 16)) !== b64url(fixed.salt)], ['{"id":"x"}', true]);
+
+  const keys = await newVapidKeys();
+  const header = await vapidHeader('https://fcm.googleapis.com/fcm/send/abc', keys, 'https://example.test/', 1_000_000_000_000);
+  const [, jwt, k] = header.match(/^vapid t=([^,]+), k=(.+)$/);
+  const [h, c, sig] = jwt.split('.');
+  const claims = JSON.parse(new TextDecoder().decode(fromB64url(c)));
+  const pub = await crypto.subtle.importKey('raw', fromB64url(k), { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
+  const valid = await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, pub, fromB64url(sig), new TextEncoder().encode(`${h}.${c}`));
+  eq('push: signed note is valid and names the push service', [valid, claims.aud, claims.exp, k === keys.publicKey], [true, 'https://fcm.googleapis.com', 1_000_000_000 + 12 * 3600, true]);
+  eq('push: only real push services', ['https://fcm.googleapis.com/fcm/send/x', 'https://web.push.apple.com/abc', 'https://wns2-by3p.notify.windows.com/w/?token=1', 'https://evil.test/x', 'http://fcm.googleapis.com/x', 'nonsense'].map(pushHostOk), [true, true, true, false, false, false]);
+}
+
+async function notifyChecks() {
+  // Monday Dec 7 2026, 8:00am here.
+  const now = new Date(2026, 11, 7, 8, 0).getTime();
+  const t = (d, min) => { const [y, m, day] = d.split('-').map(Number); return new Date(y, m - 1, day, 0, min).getTime(); };
+  const base = { settings: { checkIn: 360 }, events: [], tasks: [], moneyPlans: [], transactions: [] };
+  const only = (list, kind) => list.filter((r) => r.kind === kind);
+
+  const plain = reminderList(base, now);
+  const checks = only(plain, 'checkIn');
+  eq('check-ins: 6am on the next 14 days, today\'s already past', [checks.length, checks[0].at, checks[0].id], [13, t('2026-12-08', 360), 'checkin:2026-12-08']);
+  eq('drift check 3 days out, on the hour', only(plain, 'drift').map((r) => r.at), [t('2026-12-10', 480)]);
+
+  const ev = reminderList({ ...base, events: [shift({ start: 600, end: 660 })] }, now);
+  const evs = only(ev, 'event');
+  eq('events: an hour before, each day it happens, from now on', [evs[0].at, evs[0].id, evs.length], [t(MON, 540), `event:e1:${MON}:600`, 10]);
+  eq('an event starting within the hour already passed its alert', only(reminderList({ ...base, events: [shift({ start: 520, end: 600 })] }, now), 'event')[0].at, t('2026-12-08', 460));
+
+  const ts = task({ id: 'ts', timeSensitive: true, minutes: 30, scheduled: { date: MON, start: 600 } });
+  const tl = reminderList({ ...base, tasks: [ts, task({ id: 'plain', scheduled: { date: MON, start: 600 } })] }, now);
+  eq('time-sensitive task: an hour before, and 30 minutes after its time ends', [only(tl, 'task').map((r) => r.at), only(tl, 'missed').map((r) => r.at)], [[t(MON, 540)], [t(MON, 660)]]);
+  eq('done tasks and ordinary tasks get none', only(reminderList({ ...base, tasks: [{ ...ts, doneAt: 1 }] }, now), 'missed'), []);
+  const due = reminderList({ ...base, tasks: [task({ id: 'd1', timeSensitive: true, deadline: { date: '2026-12-09', min: 1020 } }), task({ id: 'd2', timeSensitive: true, deadline: { date: '2026-12-09', min: null } })] }, now);
+  eq('deadlines: an hour before a set time, 9am on a day with no time', [only(due, 'due').map((r) => r.at), only(due, 'dueToday').map((r) => r.at)], [[t('2026-12-09', 960)], [t('2026-12-09', 540)]]);
+
+  const bill = { id: 'b1', kind: 'bill', name: 'Phone', amount: 5000, repeat: { unit: 'month', every: 1 }, from: '2026-11-12', key: 'phone co' };
+  const bl = reminderList({ ...base, moneyPlans: [bill] }, now);
+  eq('bills: 9am the day before', only(bl, 'bill').map((r) => [r.id, r.at]), [['bill:b1:2026-12-12', t('2026-12-11', 540)]]);
+  const paid = { id: 'x', accountId: 'a', date: '2026-12-06', amount: -5000, description: 'PHONE CO PAYMENT' };
+  eq('a paid bill gets none', only(reminderList({ ...base, moneyPlans: [bill], transactions: [paid] }, now), 'bill'), []);
+  eq('a bill checked off by hand gets none', only(reminderList({ ...base, moneyPlans: [bill], tasks: [task({ id: 'r', reminderKey: 'bill|b1|2026-12-12', doneAt: 1 })] }, now), 'bill'), []);
+
+  const off = reminderList({ ...base, settings: { checkIn: 360, notifyKinds: { checkIn: false, drift: false } }, events: [shift()] }, now);
+  eq('kinds turned off are left out', [only(off, 'checkIn').length, only(off, 'drift').length, only(off, 'event').length > 0], [0, 0, true]);
+  eq('soonest first', plain.every((r, i) => i === 0 || plain[i - 1].at <= r.at), true);
+
+  const key = cx.toB64(cx.randomBytes(32));
+  const box = await seal(key, 'bill');
+  eq('sealed words hide what they say', atob(box.ct).includes('bill'), false);
+  eq('sealed words open with the key', (await unseal(key, box)).b, TEXTS.bill);
+  eq('no reminder text gives details', Object.values(TEXTS).every((x) => !/\$|\d{1,2}(am|pm)/.test(x)), true);
+}
+
+// The server's notification side, with sending faked.
+async function notifyServerChecks() {
+  const db = new MemoryDb();
+  const send = (route, body, now) => sendTo(db, route, body, now);
+  const A = 'token-a-'.padEnd(43, 'a');
+  const sub = { endpoint: 'https://fcm.googleapis.com/fcm/send/dev1', p256dh: 'BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4', auth: 'BTBZMqHH6r4Tts7J_aSIgg' };
+  const box = { iv: 'aXY=', ct: 'Y3Q=' };
+  eq('notify: needs the token', (await send('notify/key', { token: A })).body.error, 'unclaimed');
+  await send('claim', { token: A });
+  const k1 = (await send('notify/key', { token: A })).body.key;
+  eq('notify: one server key, kept', [fromB64url(k1).length, (await send('notify/key', { token: A })).body.key === k1], [65, true]);
+  eq('notify: other addresses refused', (await send('notify/on', { token: A, device: 'd1', sub: { ...sub, endpoint: 'https://evil.test/x' } })).status, 400);
+  eq('notify: subscribe', (await send('notify/on', { token: A, device: 'd1', sub })).body.ok, true);
+  await send('notify/on', { token: A, device: 'd2', sub: { ...sub, endpoint: 'https://fcm.googleapis.com/fcm/send/dev2' } });
+  const T = 1_800_000_000_000;
+  const items = [{ id: 'a', at: T + 60000, ...box }, { id: 'b', at: T + 120000, ...box }, { id: 'old', at: T - LATE_LIMIT - 1, ...box }];
+  eq('notify: bad lists refused', (await send('notify/plan', { token: A, items: [{ id: 'x', at: 'soon', ...box }] })).status, 400);
+  eq('notify: plan', (await send('notify/plan', { token: A, items })).body.count, 3);
+  eq('notify: next due is the earliest', nextDue(db), T - LATE_LIMIT - 1);
+  const first = takeDue(db, T + 60000);
+  eq('notify: due ones go, too-late ones are dropped quietly', first.due.map((m) => m.id), ['a']);
+  const got = [];
+  const fake = (gone) => async (s, payload) => { got.push([s.endpoint.slice(-4), JSON.parse(payload).id]); return s.endpoint.endsWith(gone) ? 'gone' : 'ok'; };
+  const res = await deliver(db, first, fake('dev2'));
+  eq('notify: sent to each device; a gone address is forgotten', [got, res], [[['dev1', 'a'], ['dev2', 'a']], { ok: 1, gone: 1 }]);
+  eq('notify: sent once, even when the same list comes again', [(await send('notify/plan', { token: A, items })).body.ok, takeDue(db, T + 60000).due], [true, []]);
+  eq('notify: next is the one after', nextDue(db), T + 120000);
+  eq('notify: a test needs this device on', (await send('notify/test', { token: A, device: 'd2', ...box })).body.error, 'not-on');
+  await send('notify/test', { token: A, device: 'd1', ...box }, T + 1000);
+  const test = takeDue(db, T + 1000);
+  eq('notify: a test goes to that device only, now', test.due.map((m) => [m.to, m.id]), [['d1', `test:${T + 1000}`]]);
+  eq('notify: unsubscribe', (await send('notify/off', { token: A, device: 'd1' })).body.ok, true);
+  eq('notify: with no devices, nothing to wait for', nextDue(db), null);
+  await send('reset', { token: A });
+  await send('claim', { token: A });
+  eq('notify: erasing forgets the list and key', [db.getMeta('plan'), db.getMeta('vapid')], [null, null]);
+}
+
 // Report
 const ran = (name) => (err) => results.push({ name: `${name} ran`, ok: false, a: String(err?.stack || err), e: 'no error' });
 await cryptoChecks().catch(ran('encryption checks'));
 await syncCryptoChecks().catch(ran('sync encryption checks'));
 await idChecks().catch(ran('record id checks'));
+await pushChecks().catch(ran('push checks'));
+await notifyChecks().catch(ran('notification checks'));
+await notifyServerChecks().catch(ran('notification server checks'));
 const memory = new MemoryDb();
 await serverChecks('server', (route, body, now, method) => sendTo(memory, route, body, now, method), { clock: true }).catch(ran('server checks'));
 // ?server also checks the stand-in; ?server=live the real server. Both have to be unclaimed

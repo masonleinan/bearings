@@ -18,6 +18,18 @@
 //   link         { token, proof, iv, ct }       -> { ok, expires }      a one-time code for adding a device
 //   link/claim   { proof }                      -> { iv, ct }           used by the new device, no token yet
 //   reset        { token }                      -> { ok }               erases everything; the server is unclaimed again
+//
+// Notifications, under /sync/notify/ (the reminders themselves go out from deliver(), below):
+//   key          { token }                      -> { key }              the public key browsers subscribe with
+//   on           { token, device, sub }         -> { ok }               this device's push address
+//   off          { token, device }              -> { ok }
+//   plan         { token, items }               -> { ok, count }        the reminders to send, replacing the last list
+//   test         { token, device, iv, ct }      -> { ok }               one reminder to this device, now
+//
+// A reminder is { id, at, iv, ct }: when to send it, and its words, sealed with a key the
+// devices share and the server doesn't have. The server sees when reminders go out, not what they say.
+
+import { newVapidKeys, pushHostOk, sendPush } from './push.js';
 
 export const STORES = ['categories', 'tasks', 'events', 'settings', 'accounts', 'transactions', 'moneyCats', 'moneyRules', 'moneyPlans', 'life'];
 export const PAGE = 500; // records per pull
@@ -25,6 +37,11 @@ export const MAX_PUSH = 500; // records per push
 export const LINK_MINUTES = 10;
 export const LINK_TRIES = 5;
 const MAX_BODY = 8 * 1024 * 1024;
+export const MAX_REMINDERS = 500;
+export const MAX_DEVICES = 10;
+export const LATE_LIMIT = 60 * 60000; // a reminder more than an hour late isn't sent
+const KEEP_SENT = 2 * 86400000; // how long a sent reminder's id is remembered, so it isn't sent twice
+const NOTIFY_META = ['vapid', 'subs', 'plan', 'queue', 'sent'];
 
 const B64 = /^[A-Za-z0-9+/_-]+={0,2}$/;
 const isText = (v, max) => typeof v === 'string' && v.length > 0 && v.length <= max;
@@ -77,7 +94,7 @@ export async function handle(request, db, now = Date.now()) {
     if (!isText(body.proof, 200)) return fail(400, 'bad-request');
     return claimLink(db, await sha256hex(body.proof), now);
   }
-  if (!['claim', 'pull', 'push', 'link', 'reset'].includes(route)) return fail(404, 'not-found');
+  if (!['claim', 'pull', 'push', 'link', 'reset', ...NOTIFY_ROUTES].includes(route)) return fail(404, 'not-found');
   if (!isText(body.token, 200)) return fail(401, 'no-token');
   const given = await sha256hex(body.token);
   const proof = route === 'link' && isText(body.proof, 200) ? await sha256hex(body.proof) : null;
@@ -118,10 +135,123 @@ export async function handle(request, db, now = Date.now()) {
     return answer(200, { ok: true, expires });
   }
 
+  if (route.startsWith('notify/')) return notifyRoute(route, body, db, now);
+
   // reset
   db.clearAll();
+  for (const k of NOTIFY_META) db.setMeta(k, null);
   return answer(200, { ok: true });
 }
+
+/* ---------- Notifications ---------- */
+
+const NOTIFY_ROUTES = ['notify/key', 'notify/on', 'notify/off', 'notify/plan', 'notify/test'];
+const readJson = (db, k, empty) => {
+  const raw = db.getMeta(k);
+  return raw ? JSON.parse(raw) : empty;
+};
+const writeJson = (db, k, v) => db.setMeta(k, JSON.stringify(v));
+const validSealed = (r) => r && isB64(r.iv, 64) && isB64(r.ct, 4000);
+const validItem = (r) => validSealed(r) && isText(r.id, 120) && Number.isSafeInteger(r.at) && r.at > 0;
+
+async function notifyRoute(route, body, db, now) {
+  if (route === 'notify/key') {
+    if (!db.getMeta('vapid')) {
+      const keys = await newVapidKeys();
+      if (!db.getMeta('vapid')) writeJson(db, 'vapid', keys);
+    }
+    return answer(200, { key: readJson(db, 'vapid', null).publicKey });
+  }
+  if (route === 'notify/plan') {
+    const items = body.items;
+    if (!Array.isArray(items) || items.length > MAX_REMINDERS || !items.every(validItem)) return fail(400, 'bad-request');
+    writeJson(db, 'plan', items.map(({ id, at, iv, ct }) => ({ id, at, iv, ct })));
+    return answer(200, { ok: true, count: items.length });
+  }
+  if (!isText(body.device, 64)) return fail(400, 'bad-request');
+  const subs = readJson(db, 'subs', {});
+  if (route === 'notify/on') {
+    const sub = body.sub;
+    if (!sub || !isText(sub.endpoint, 1000) || !pushHostOk(sub.endpoint) || !isB64(sub.p256dh, 120) || !isB64(sub.auth, 40)) {
+      return fail(400, 'bad-request');
+    }
+    if (!subs[body.device] && Object.keys(subs).length >= MAX_DEVICES) return fail(409, 'too-many');
+    subs[body.device] = { endpoint: sub.endpoint, p256dh: sub.p256dh, auth: sub.auth, at: now };
+    writeJson(db, 'subs', subs);
+    return answer(200, { ok: true });
+  }
+  if (route === 'notify/off') {
+    delete subs[body.device];
+    writeJson(db, 'subs', subs);
+    return answer(200, { ok: true });
+  }
+  // test
+  if (!subs[body.device]) return fail(404, 'not-on');
+  if (!validSealed(body)) return fail(400, 'bad-request');
+  const queue = readJson(db, 'queue', []).slice(-9);
+  queue.push({ id: `test:${now}`, at: now, iv: body.iv, ct: body.ct, to: body.device });
+  writeJson(db, 'queue', queue);
+  return answer(200, { ok: true });
+}
+
+// When the next reminder is due, or null when nothing is waiting.
+export function nextDue(db) {
+  if (!Object.keys(readJson(db, 'subs', {})).length) return null;
+  const sent = readJson(db, 'sent', {});
+  let next = null;
+  for (const r of [...readJson(db, 'plan', []), ...readJson(db, 'queue', [])]) {
+    if (!(r.id in sent) && (next === null || r.at < next)) next = r.at;
+  }
+  return next;
+}
+
+// Takes the reminders that are due and marks them sent, so they go out once even if sending
+// is slow or another request comes in meanwhile. Returns them with the addresses to send to.
+export function takeDue(db, now) {
+  const sent = readJson(db, 'sent', {});
+  for (const [id, at] of Object.entries(sent)) if (at < now - KEEP_SENT) delete sent[id];
+  const due = [];
+  const plan = readJson(db, 'plan', []);
+  for (const r of plan) {
+    if (r.at > now || r.id in sent) continue;
+    sent[r.id] = r.at;
+    if (r.at >= now - LATE_LIMIT) due.push({ id: r.id, iv: r.iv, ct: r.ct, to: null });
+  }
+  const queue = readJson(db, 'queue', []);
+  for (const r of queue) if (r.at <= now) due.push({ id: r.id, iv: r.iv, ct: r.ct, to: r.to });
+  writeJson(db, 'queue', queue.filter((r) => r.at > now));
+  writeJson(db, 'sent', sent);
+  return { due, subs: readJson(db, 'subs', {}) };
+}
+
+// Sends what takeDue gave. Addresses the push service says are gone are forgotten.
+// send(sub, payload) -> 'ok' | 'gone' | 'failed'; by default a real Web Push.
+export async function deliver(db, { due, subs }, send) {
+  const gone = new Set();
+  let ok = 0;
+  for (const m of due) {
+    const payload = JSON.stringify({ id: m.id, iv: m.iv, ct: m.ct });
+    for (const [device, sub] of Object.entries(subs)) {
+      if (m.to && m.to !== device) continue;
+      if (gone.has(device)) continue;
+      const result = await send(sub, payload);
+      if (result === 'gone') gone.add(device);
+      if (result === 'ok') ok++;
+    }
+  }
+  if (gone.size) {
+    const now = readJson(db, 'subs', {});
+    for (const d of gone) if (now[d]?.endpoint === subs[d].endpoint) delete now[d];
+    writeJson(db, 'subs', now);
+  }
+  return { ok, gone: gone.size };
+}
+
+// A real Web Push, signed with the server's own key.
+export const webPush = (db, contact, fetcher) => {
+  const keys = readJson(db, 'vapid', null);
+  return (sub, payload) => (keys ? sendPush(sub, payload, keys, contact, fetcher) : Promise.resolve('failed'));
+};
 
 // Only one code is waiting at a time, and it's gone after it's used, after 10 minutes,
 // or after 5 wrong tries.
