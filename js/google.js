@@ -1,4 +1,4 @@
-// Google: Calendar sync, and bank alerts read from Gmail. Signing in to Google and talking to its
+// Google: Calendar sync, bank alerts read from Gmail, and unread school email counted there. Signing in to Google and talking to its
 // APIs happens straight from this browser; nothing goes through the sync server.
 //
 // Signing in opens a Google window (OAuth 2.0 for browser apps, no client secret). Google sends
@@ -7,6 +7,8 @@
 // to Google). The key only reaches calendars Bearings made, and, with bank alerts on, reads Gmail.
 // Google offers no narrower access that includes what an alert says, so Bearings limits itself:
 // it only opens mail with the Bearings label, and keeps only what each alert says about the purchase.
+// For school email it only looks at the School label's unread mail: who sent it and the subject,
+// held in memory to show on Today, never saved.
 //
 // What's kept on this device outside the encrypted records (in the sync store): record ids with
 // the change times last synced, the calendar's id, and the ids of alert emails already read.
@@ -17,6 +19,7 @@ import * as db from './db.js';
 import { GOOGLE_CLIENT_ID, GOOGLE_SCOPE, GMAIL_SCOPE } from './config.js';
 import { plan, groupListing, googleUpdated } from './gcal.js';
 import { BANKS, LABEL, filterSearch, bankOf, unentity, parseAlert, alreadyThere } from './alerts.js';
+import { SCHOOL_LABEL, SHOW, senderName, cleanLabel } from './school.js';
 import { addDays, todayKey } from './dates.js';
 
 const API = 'https://www.googleapis.com/calendar/v3';
@@ -40,10 +43,13 @@ const saveGoogle = (patch) => store.saveSettings({ google: { ...(settings() || {
 export const isOn = () => !!settings()?.on; // Calendar
 export const alertsOn = () => !!settings()?.alerts?.on;
 export const alertSettings = () => settings()?.alerts || null;
-const anyOn = () => isOn() || alertsOn();
+export const schoolOn = () => !!settings()?.school?.on;
+export const schoolLabel = () => cleanLabel(settings()?.school?.label) || SCHOOL_LABEL;
+const anyOn = () => isOn() || alertsOn() || schoolOn();
+const gmailOn = () => alertsOn() || schoolOn();
 // The permissions you've agreed to before (asked again only for new ones). Older settings had only Calendar.
 const granted = () => settings()?.granted || (isOn() ? [GOOGLE_SCOPE] : []);
-const wanted = () => [...(isOn() ? [GOOGLE_SCOPE] : []), ...(alertsOn() ? [GMAIL_SCOPE] : [])];
+const wanted = () => [...(isOn() ? [GOOGLE_SCOPE] : []), ...(gmailOn() ? [GMAIL_SCOPE] : [])];
 export const hasKey = (scope) => !!token && token.expires > Date.now() + 30000 && (!scope || token.scopes.includes(scope));
 // Signed in with every permission that what's on needs.
 export const ready = () => anyOn() && hasKey() && wanted().every((s) => token.scopes.includes(s));
@@ -94,7 +100,7 @@ export function problemText(err) {
   switch (err?.code) {
     case 'popup-blocked': return 'The browser blocked the Google window. Allow pop-ups for Bearings and try again.';
     case 'denied': return 'Google wasn\'t connected: access was declined.';
-    case 'no-gmail': return 'Bank alerts need permission to read Gmail. Try again and leave that box ticked.';
+    case 'no-gmail': return 'This needs permission to read Gmail. Try again and leave that box ticked.';
     case 'no-scope': return 'Google Calendar wasn\'t connected: Bearings needs permission to its calendar. Try again and leave that box ticked.';
     case 'closed': return 'The Google window closed before it finished.';
     default: return 'Google Calendar didn\'t connect. Try again in a minute.';
@@ -198,6 +204,17 @@ async function syncOnce() {
       last.alertProblem = err.code || 'failed'; // kept apart, so Calendar's state stays its own
       last.alertDetail = err.status ? `Google answered ${err.status}${err.said ? ` (${err.said})` : ''}` : `${err.name || 'Error'}: ${err.message}`.slice(0, 200);
       console.warn('Bank alerts:', err);
+      if (err.code === 'no-key' || err.code === 'offline') throw err;
+    }
+  }
+  if (schoolOn() && hasKey(GMAIL_SCOPE)) {
+    try {
+      await schoolOnce();
+      last.schoolProblem = null;
+    } catch (err) {
+      last.schoolProblem = err.code || 'failed';
+      last.schoolDetail = err.status ? `Google answered ${err.status}${err.said ? ` (${err.said})` : ''}` : `${err.name || 'Error'}: ${err.message}`.slice(0, 200);
+      console.warn('School email:', err);
       if (err.code === 'no-key' || err.code === 'offline') throw err;
     }
   }
@@ -360,6 +377,45 @@ async function alertsOnce() {
   }
 }
 
+/* ---------- School email from Gmail ---------- */
+
+let school = null; // { label, unread, items: [{ id, from, subject, at }], at } while Bearings is open
+const heard = new Map(); // email id -> { from, subject, at }, so each is only opened once
+export const schoolInfo = () => (schoolOn() && school && school.label === schoolLabel() ? school : null);
+
+async function schoolOnce() {
+  if (Date.now() < pausedUntil) return;
+  const name = schoolLabel();
+  try {
+    const labels = (await call('GET', '/labels', null, GMAIL)).labels || [];
+    const label = labels.find((l) => l.name.toLowerCase() === name.toLowerCase());
+    if (!label) { school = null; throw new GoogleError('no-label'); }
+    const { messagesUnread = 0 } = await call('GET', `/labels/${encodeURIComponent(label.id)}`, null, GMAIL);
+    let items = [];
+    if (messagesUnread) {
+      const q = new URLSearchParams({ maxResults: String(SHOW) });
+      q.append('labelIds', label.id);
+      q.append('labelIds', 'UNREAD');
+      const ids = ((await call('GET', `/messages?${q}`, null, GMAIL)).messages || []).map((m) => m.id);
+      for (const mid of ids) {
+        if (!heard.has(mid)) {
+          const h = new URLSearchParams({ format: 'metadata' });
+          h.append('metadataHeaders', 'From');
+          h.append('metadataHeaders', 'Subject');
+          const msg = await call('GET', `/messages/${mid}?${h}`, null, GMAIL);
+          const head = (n) => (msg.payload?.headers || []).find((x) => x.name.toLowerCase() === n)?.value || '';
+          heard.set(mid, { from: senderName(head('from')), subject: head('subject').trim() || '(no subject)', at: Number(msg.internalDate) || null });
+        }
+        items.push({ id: mid, ...heard.get(mid) });
+      }
+    }
+    school = { label: name, unread: messagesUnread, items, at: Date.now() };
+  } catch (err) {
+    if (slowDown(err)) { pausedUntil = Date.now() + PAUSE; err.code = 'slow-down'; }
+    throw err;
+  }
+}
+
 /* ---------- Connecting, and keeping it going ---------- */
 
 // Connects (from a click), then syncs. First time: makes the Bearings calendar.
@@ -389,16 +445,35 @@ export async function alertsConnect(accounts) {
 
 export const saveAlertAccounts = (accounts) => saveGoogle({ alerts: { ...(alertSettings() || {}), accounts } });
 
+// Turns school email on (from a click), signing in to Gmail first if this device isn't yet.
+export async function schoolConnect(label) {
+  const signing = hasKey(GMAIL_SCOPE) ? null : signIn([...new Set([...wanted(), GMAIL_SCOPE])]);
+  if (signing) await signing;
+  await saveGoogle({ school: { on: true, label: cleanLabel(label) || SCHOOL_LABEL } });
+  start();
+  return syncNow();
+}
+
+export async function schoolOff() {
+  await saveGoogle({ school: { ...(settings()?.school || {}), on: false } });
+  school = null;
+  heard.clear();
+  last.schoolProblem = null;
+  if (token && !gmailOn()) token = { ...token, scopes: token.scopes.filter((s) => s !== GMAIL_SCOPE) };
+  if (!anyOn()) stop();
+  notify();
+}
+
 export async function alertsOff() {
   await saveGoogle({ alerts: { ...(alertSettings() || {}), on: false } });
-  if (token) token = { ...token, scopes: token.scopes.filter((s) => s !== GMAIL_SCOPE) };
+  if (token && !gmailOn()) token = { ...token, scopes: token.scopes.filter((s) => s !== GMAIL_SCOPE) };
   if (!anyOn()) stop();
   notify();
 }
 
 export async function disconnect() {
   await saveGoogle({ on: false, calendarId: settings()?.calendarId || null });
-  if (!alertsOn()) {
+  if (!gmailOn()) {
     const t = token;
     token = null;
     stop();
@@ -458,6 +533,19 @@ export function describeAlerts() {
   const when = last.at ? new Date(last.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : null;
   const n = alertCounts.added;
   return `On.${when ? ` Checked at ${when}.` : ''}${n ? ` Added ${n} purchase${n === 1 ? '' : 's'} from alerts since Bearings opened.` : ''}`;
+}
+export function describeSchool() {
+  if (!schoolOn()) return 'Off.';
+  if (!hasKey(GMAIL_SCOPE)) return 'On, but this device needs to sign in to Google again to check school email.';
+  if (last.problem === 'offline') return "Can't reach Gmail right now. Bearings will try again.";
+  const p = last.schoolProblem;
+  if (p === 'no-label') return `There's no Gmail label called ${schoolLabel()} yet. Make the Gmail filter below, then Bearings will find it.`;
+  if (p === 'slow-down') return 'Gmail asked Bearings to slow down. It will check again in a few minutes.';
+  if (p) return `The last check for school email didn't finish. Bearings will try again.${last.schoolDetail ? ` ${last.schoolDetail}.` : ''}`;
+  const s = schoolInfo();
+  if (!s) return 'On. Checking...';
+  const when = new Date(s.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  return `On. Checked at ${when}: ${s.unread ? `${s.unread} unread` : 'nothing unread'} under ${s.label}.`;
 }
 export const banks = BANKS;
 export const alertLabel = LABEL;

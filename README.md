@@ -103,6 +103,17 @@ for the purchase. `js/alerts.js` reads alerts and matches them to file transacti
 `js/google.js` fetches them. The ids of emails already read are kept on the device, outside the
 encrypted records.
 
+## School email
+
+The University of Idaho blocks outside apps from reading school Microsoft 365 accounts, but lets
+students forward their school mail. So school mail is forwarded to Gmail, where a filter
+(`to:vandals.uidaho.edu OR from:uidaho.edu`) puts a label on it, "School" unless changed in
+Settings. While Bearings is open, with the same Gmail permission as bank alerts, it asks Gmail
+how many emails under that label are unread and, for the newest three, who sent them and the
+subject. Today shows that, with a link to the label in Gmail. Nothing from school mail is saved:
+it's held in memory while Bearings is open. `js/school.js` has the label, filter and wording;
+`js/google.js` asks Gmail.
+
 ## How your data is protected
 
 - Every record is encrypted with AES-GCM-256 before it's written to the browser's storage.

@@ -12,6 +12,7 @@ import { fmtLong, toKey, todayKey, diffDays } from '../dates.js';
 import { MIN_PASSPHRASE, newPassphraseError, recoveryKeyBlock } from './lock.js';
 import * as sync from '../sync.js';
 import * as google from '../google.js';
+import { SCHOOL_SEARCH, cleanLabel } from '../school.js';
 
 const LOCK_AFTER = [1, 5, 15, 30, 60];
 const minutesLabel = (m) => (m === 60 ? '1 hour' : m === 1 ? '1 minute' : `${m} minutes`);
@@ -77,7 +78,8 @@ function googleBlock() {
       </ul>
       <p class="hint">Bearings can only see and change the calendar it makes, not your others. Events go straight between this browser and Google; your sync server never sees them. Tasks changed in Google are put back: change them here.</p>
     </section>
-    ${alertsBlock()}`;
+    ${alertsBlock()}
+    ${schoolBlock()}`;
 }
 
 const filterSteps = () => `<details class="filter-steps"><summary>Set up the Gmail filter first</summary>
@@ -110,6 +112,36 @@ function alertsBlock() {
       </ul>
       ${filterSteps()}
       <p class="hint">Google's permission lets Bearings read Gmail; it's the only one that includes what an alert says. Bearings only opens mail with the ${esc(google.alertLabel)} label, and keeps only each purchase's date, amount and place, not card numbers. Your sync server never sees any of it. When you import a bank file, its copy of each purchase replaces the alert's.</p>
+    </section>`;
+}
+
+const schoolSteps = (label) => `<details class="filter-steps"><summary>Set up forwarding and the Gmail filter first</summary>
+  <ol class="steps">
+    <li>Sign in at <b>mail.uidaho.edu</b> with your school account. Open <b>Settings</b>, then <b>Mail</b>, then <b>Forwarding</b>.</li>
+    <li>Turn on <b>Enable forwarding</b>, type your Gmail address, tick <b>Keep a copy of forwarded messages</b>, and click <b>Save</b>.</li>
+    <li>In Gmail on a computer, click the search options button at the right end of the search box.</li>
+    <li>In <b>Has the words</b>, put <code>${esc(SCHOOL_SEARCH)}</code> and click <b>Create filter</b>.</li>
+    <li>Tick <b>Apply the label</b>, choose <b>New label...</b>, name it <code>${esc(label)}</code>, then click <b>Create filter</b>.</li>
+  </ol>
+  <p class="hint">Your school mail stays in your school mailbox too. The label just marks it in Gmail.</p></details>`;
+
+function schoolBlock() {
+  const on = google.schoolOn();
+  const signedIn = google.alertsSignedIn();
+  return `<section class="block">
+      <h2>School email</h2>
+      <p class="set-note ${on && (!signedIn || google.status().schoolProblem) ? 'is-warn' : ''}" id="school-state">${esc(google.describeSchool())}</p>
+      <ul class="set-list">
+        ${on
+          ? `${signedIn ? '' : row('Sign in again', 'Google lets Bearings in for an hour at a time, and not after reloading.',
+              `<button class="btn primary" data-action="set-google-sync">Sign in to Google</button>`)}
+            ${row('Label', `Bearings counts unread mail under ${esc(google.schoolLabel())} in Gmail.`, `<button class="btn" data-action="set-school-on">Change</button>`)}
+            ${row('Turn off', 'Stops checking. Nothing in Gmail changes.', `<button class="btn" data-action="set-school-off">Turn off</button>`)}`
+          : row('Show unread school email on Today', 'With your school mail forwarded to Gmail, Bearings shows how many school emails you haven\'t read, and who they\'re from.',
+              `<button class="btn primary" data-action="set-school-on">Turn on</button>`)}
+      </ul>
+      ${schoolSteps(google.schoolLabel())}
+      <p class="hint">Bearings only looks at unread mail under that label: who sent it and the subject. It doesn't open the emails or save any of it, and your sync server never sees it.</p>
     </section>`;
 }
 
@@ -512,6 +544,37 @@ onAction('form:set-alerts-on', async (form) => {
 onAction('set-alerts-off', async () => {
   await google.alertsOff();
   toast('Bank alerts turned off');
+  rerender();
+});
+
+onAction('set-school-on', () => {
+  const on = google.schoolOn();
+  openDialog(`<form class="editor" data-form="set-school-on" novalidate>
+    ${dialogHead(on ? 'School email label' : 'Show unread school email?')}
+    <label class="field"><span class="label">Gmail label</span>
+      <input name="label" value="${esc(google.schoolLabel())}" maxlength="80" autocomplete="off"></label>
+    ${on ? '' : `<p class="confirm-text">If this device isn't signed in to Gmail yet, a Google window opens. Bearings only looks at unread mail under this label.</p>${schoolSteps(google.schoolLabel())}`}
+    ${dialogFoot(on ? 'Save' : 'Turn on')}
+  </form>`);
+});
+
+onAction('form:set-school-on', async (form) => {
+  const label = cleanLabel(form.elements.label.value);
+  if (!label) return setError(form, 'Type the Gmail label your school mail gets.');
+  const was = google.schoolOn();
+  const working = google.schoolConnect(label); // opens Google's window while it's still the click, when needed
+  const plainly = (err) => { throw Object.assign(new Error(google.problemText(err)), { plain: true }); };
+  const ok = await busy(form, was ? 'Saving...' : 'Connecting...', () => working.catch(plainly));
+  if (ok) {
+    closeDialog();
+    toast(was ? 'Saved' : 'School email turned on');
+    rerender();
+  }
+});
+
+onAction('set-school-off', async () => {
+  await google.schoolOff();
+  toast('School email turned off');
   rerender();
 });
 

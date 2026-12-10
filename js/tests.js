@@ -31,6 +31,7 @@ import {
   googleId, bearingsId, toRrule, fromRrule, canonEvent, canonFromGoogle, googleEvent, googleTask, plan as gplan, groupListing, instanceId,
 } from './gcal.js';
 import { parseAlert, bankOf, filterSearch, unentity, reconcile, alreadyThere } from './alerts.js';
+import { senderName, gmailLabelLink, cleanLabel, unreadText } from './school.js';
 import { moneyPicture, checkPurchase, fitsOn, findPay, suggestWeekly } from './afford.js';
 
 const results = [];
@@ -795,6 +796,14 @@ async function sendToLive(route, body) {
   eq('a file copy too far apart is not the same purchase', reconcile([al, { ...file, date: '2026-12-20' }]).remove.length, 0);
   eq('one file copy for one alert', reconcile([al, { ...al, id: 'al2' }, file]).remove.length, 1);
   eq('an alert already in from a file is skipped', [alreadyThere({ ...al, source: undefined }, [file]), alreadyThere({ ...al, amount: -100 }, [file])], [true, false]);
+}
+
+// School email
+{
+  eq('a sender shows by name, or by address without one', [senderName('"Jane Doe" <jdoe@uidaho.edu>'), senderName('Advising Center <advising@uidaho.edu>'), senderName('jdoe@uidaho.edu'), senderName('<x@uidaho.edu>'), senderName('')], ['Jane Doe', 'Advising Center', 'jdoe@uidaho.edu', 'x@uidaho.edu', 'Someone']);
+  eq('a label link writes spaces as +', [gmailLabelLink('School'), gmailLabelLink(' U of I  mail ')], ['https://mail.google.com/mail/#label/School', 'https://mail.google.com/mail/#label/U+of+I+mail']);
+  eq('label names are tidied', [cleanLabel('  School  '), cleanLabel('')], ['School', '']);
+  eq('unread count in words', [unreadText(1), unreadText(4)], ['1 unread school email', '4 unread school emails']);
 }
 
 // Report

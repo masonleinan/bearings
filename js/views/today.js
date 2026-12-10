@@ -13,6 +13,8 @@ import { openTaskEditor } from '../editors.js';
 import { withUndo } from '../undo.js';
 import { moneyLine } from './afford.js';
 import { tipsAsk } from './cash.js';
+import * as google from '../google.js';
+import { gmailLabelLink, unreadText } from '../school.js';
 
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
@@ -47,6 +49,22 @@ function moveBar(task, ctx) {
     ${b('move-pick', 'Pick a time', 'ghost')}
     ${b('move-unschedule', 'To be scheduled', 'ghost')}
   </div>`;
+}
+
+// Unread school email, once Bearings has checked. Signed out: a button to sign in again.
+function schoolLine() {
+  if (!google.schoolOn()) return '';
+  if (!google.alertsSignedIn()) {
+    return `<div class="school-line is-off"><span>School email: sign in to Google to check it.</span>
+      <button class="btn small" data-action="school-signin">Sign in</button></div>`;
+  }
+  const s = google.schoolInfo();
+  if (!s || !s.unread) return '';
+  const more = s.unread - s.items.length;
+  return `<section class="school-line" aria-label="School email">
+    <a href="${esc(gmailLabelLink(s.label))}" target="_blank" rel="noopener"><b>${esc(unreadText(s.unread))}</b><span>Open in Gmail</span></a>
+    <ul>${s.items.map((i) => `<li><b>${esc(i.from)}</b> ${esc(i.subject)}</li>`).join('')}${more > 0 ? `<li class="hint">and ${more} more</li>` : ''}</ul>
+  </section>`;
 }
 
 function summary(trail, ctx) {
@@ -102,6 +120,7 @@ export function render(ctx) {
 
     ${moneyLine(ctx, { today: true })}
     ${tipsAsk(ctx)}
+    ${schoolLine()}
 
     ${missed.length ? `<section class="block missed" aria-labelledby="h-missed">
       <h2 id="h-missed">Missed</h2>
@@ -123,6 +142,18 @@ export function render(ctx) {
     ${waiting ? `<p class="waiting-link"><a href="#week">${plural(waiting, 'task')} waiting to be scheduled</a></p>` : ''}
   </section>`;
 }
+
+onAction('school-signin', async (el) => {
+  const signing = google.reconnect(); // opens Google's window now, while it's still the click
+  el.disabled = true;
+  try {
+    await signing;
+  } catch (err) {
+    toast(google.problemText(err));
+  } finally {
+    el.disabled = false;
+  }
+});
 
 /* ---------- Moving missed tasks ---------- */
 

@@ -176,7 +176,7 @@ subscribe(render);
 let syncText = '';
 const redrawSettings = () => {
   if (routeName() !== 'settings' || gate.active() || dlg.open) return;
-  const text = `${sync.describe()}|${google.describe()}`;
+  const text = `${sync.describe()}|${google.describe()}|${google.describeAlerts()}|${google.describeSchool()}`;
   if (text === syncText) return;
   syncText = text;
   const a = document.activeElement;
@@ -185,6 +185,19 @@ const redrawSettings = () => {
 };
 sync.subscribe(redrawSettings);
 google.subscribe(redrawSettings);
+
+// Today shows unread school email. Redraw it when that changes, unless something there is in use.
+let schoolText = '';
+google.subscribe(() => {
+  const s = google.schoolInfo();
+  const text = s ? `${s.unread}|${s.items.map((i) => i.id).join(',')}` : '';
+  if (text === schoolText) return;
+  schoolText = text;
+  if (routeName() !== 'today' || gate.active() || dlg.open) return;
+  const a = document.activeElement;
+  if (a && main.contains(a) && a.matches('input, select, textarea')) return;
+  render();
+});
 
 // If storage takes a while (an older copy open in another tab or window), say why.
 const slow = setTimeout(() => {
