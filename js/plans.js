@@ -98,7 +98,7 @@ const nameOf = (key) => {
 // amount, the last one within the past 45 days. Leaves out transfers, what's already a bill,
 // and what you said isn't one. Groceries from the same store come more often, so they're left out too.
 export function findBills(txns, accounts, plans, today) {
-  const acct = new Set(accounts.filter((a) => !a.deleted).map((a) => a.id));
+  const acct = new Set(accounts.filter((a) => !a.deleted && a.kind !== 'cash').map((a) => a.id));
   const bills = livePlans(plans, 'bill');
   const not = new Set(livePlans(plans, 'notBill').map((p) => p.key));
   const since = addDays(today, -400);

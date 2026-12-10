@@ -46,6 +46,14 @@ and gets a reminder task the same way. Savings goals are tracked by an account's
 split between goals that share an account. The month's setting aside shows beside the budget.
 Reminder tasks get ids made from the bill and due date, so two devices never add the same one twice.
 
+Cash is an account you keep by hand. Count it now and then: less than Bearings expected goes to
+Cash spending, more waits for you to sort. You can also write down a cash purchase in any
+category. ATM withdrawals and cash deposits in your bank files move money into and out of it.
+After a shift in your calendar's Work category ends, Today asks for that shift's tips (or "No
+tips"), and the cash section shows tips this week, this month and per shift. Cash shows on its
+own in the money line and in "Can I afford it?", where it's offered as a way to pay when the
+bank side is short, rather than being added to what's to spare.
+
 "Can I afford it?" (on Today and in the budget) says a purchase fits when its category has that
 much left this month, if it has a budget, and the everyday accounts (checking, cards, other)
 have that much to spare: their balances less the bills still due this month, what should be

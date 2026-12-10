@@ -28,6 +28,7 @@ export function moneyLine(ctx, { today: onToday = false } = {}) {
       ? `<b>${fmtMoney(pic.leftToSpend)}</b> left to spend this month`
       : `<b>${fmtMoney(-pic.leftToSpend)}</b> over for this month`);
   }
+  if (pic.cash != null) parts.push(`${fmtMoney(pic.cash)} in cash`);
   if (onToday && pic.dueThisWeek) parts.push(`${plural(pic.dueThisWeek, 'bill')} due this week`);
   const text = parts.length
     ? parts.join(', ')
@@ -48,7 +49,7 @@ function spareText(pic) {
   if (pic.billsDue) less.push(`${fmtMoney(pic.billsDue)} in bills still due this month`);
   if (pic.planned) less.push(`${fmtMoney(pic.planned)} set aside for planned expenses`);
   if (pic.toGoals) less.push(`${fmtMoney(pic.toGoals)} toward goals this month`);
-  return `To spare: ${fmtMoney(pic.spare)}. That's ${fmtMoney(pic.balance)} in checking and cards${less.length ? `, less ${less.join(', ')}` : ''}. Pay that hasn't come in isn't counted.`;
+  return `To spare: ${fmtMoney(pic.spare)}. That's ${fmtMoney(pic.balance)} in checking and cards${less.length ? `, less ${less.join(', ')}` : ''}. Pay that hasn't come in isn't counted.${pic.cash != null ? ` Cash is separate: you have ${fmtMoney(pic.cash)} on hand.` : ''}`;
 }
 
 function affordDialog() {
@@ -108,6 +109,11 @@ function affordDialog() {
     ways = {};
     const opts = [];
     const name = f.what.value.trim();
+
+    // Pay with cash: it covers what the bank is short, but not a budget.
+    if (r.cashShort && !r.catShort && pic.cash != null && pic.cash >= price) {
+      opts.push(`<div class="way"><p><b>Pay with cash.</b> You have ${fmtMoney(pic.cash)} on hand, ${fmtMoney(pic.cash - price)} after it.</p></div>`);
+    }
 
     // Wait.
     const day = fitsOn(pic, data(), cat, price, findPay(state.transactions, state.accounts, today));

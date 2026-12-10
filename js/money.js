@@ -11,6 +11,7 @@ export const KINDS = [
   { id: 'savings', name: 'Savings' },
   { id: 'card', name: 'Credit card' },
   { id: 'other', name: 'Other' },
+  { id: 'cash', name: 'Cash' },
 ];
 export const kindName = (id) => (KINDS.find((k) => k.id === id) || KINDS[3]).name;
 

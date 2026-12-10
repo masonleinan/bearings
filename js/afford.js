@@ -42,6 +42,13 @@ export function moneyPicture(data, today) {
     const b = a ? currentBalance(a, txns) : null;
     return b ? b.amount : null;
   };
+  // Cash on hand is its own option, not part of what's to spare.
+  let cash = null;
+  for (const a of live) {
+    if (a.kind !== 'cash') continue;
+    const b = currentBalance(a, txns);
+    if (b) cash = (cash || 0) + b.amount;
+  }
   let balance = null;
   for (const a of live) {
     if (!EVERYDAY.has(a.kind)) continue;
@@ -72,7 +79,7 @@ export function moneyPicture(data, today) {
   const weekEnd = addDays(today, 6);
   const dueThisWeek = unpaid.filter((u) => u.date >= today && u.date <= weekEnd).length
     + livePlans(plans, 'planned').filter((p) => !p.doneAt && p.date >= today && p.date <= weekEnd).length;
-  return { today, month, balance, billsDue, planned, toGoals, spare, catLeft, budgetLeft, leftToSpend, dueThisWeek, unpaid };
+  return { today, month, balance, cash, billsDue, planned, toGoals, spare, catLeft, budgetLeft, leftToSpend, dueThisWeek, unpaid };
 }
 
 /* ---------- Pay ---------- */

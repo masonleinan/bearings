@@ -12,6 +12,7 @@ import { icon } from '../icons.js';
 import { openTaskEditor } from '../editors.js';
 import { withUndo } from '../undo.js';
 import { moneyLine } from './afford.js';
+import { tipsAsk } from './cash.js';
 
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
@@ -100,6 +101,7 @@ export function render(ctx) {
     </header>
 
     ${moneyLine(ctx, { today: true })}
+    ${tipsAsk(ctx)}
 
     ${missed.length ? `<section class="block missed" aria-labelledby="h-missed">
       <h2 id="h-missed">Missed</h2>

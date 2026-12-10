@@ -13,6 +13,8 @@ import { diffDays } from './dates.js';
 // two copies. Their ids say nothing about them, since the sync server sees ids.
 export const INCOME = 'mc-1';
 export const TRANSFER = 'mc-2';
+export const CASH_SPENT = 'mc-12'; // what counting your cash finds was spent
+export const TIPS = 'mc-13';
 export const STARTERS = [
   { id: INCOME, name: 'Income', kind: 'income' },
   { id: TRANSFER, name: 'Transfer', kind: 'transfer' },
@@ -25,6 +27,8 @@ export const STARTERS = [
   { id: 'mc-9', name: 'Shopping', kind: 'spend' },
   { id: 'mc-10', name: 'Fun', kind: 'spend' },
   { id: 'mc-11', name: 'Other', kind: 'spend' },
+  { id: 'mc-12', name: 'Cash spending', kind: 'spend' },
+  { id: 'mc-13', name: 'Tips', kind: 'income' },
 ].map((c, i) => ({ ...c, order: i, budgets: {} }));
 
 const FIXED = new Set([INCOME, TRANSFER]); // can be renamed, not deleted
@@ -107,6 +111,17 @@ export function guessOtherAccount(description, accounts, selfId) {
   return null;
 }
 
+// Cash moving between the bank and your pocket: an ATM withdrawal, or a cash deposit.
+// 'out' takes money out of the bank into cash, 'in' puts cash into the bank.
+const FEEISH = /\b(fee|fees|surcharge|charge)\b/i;
+export function cashMove(description, amount) {
+  const d = String(description || '');
+  if (!amount || FEEISH.test(d)) return null;
+  if (amount < 0) return /\batm\b|\bcash (withdrawal|advance)\b|\bcash w\/?d\b/i.test(d) ? 'out' : null;
+  if (/\b(mobile|remote|check|payroll|direct|ach)\b/i.test(d)) return null;
+  return /\batm\b|\bcash deposit\b|\b(branch|teller|counter) deposit\b|\bdeposit\b.*\b(branch|teller|cash)\b/i.test(d) ? 'in' : null;
+}
+
 // An account kept by hand, with no bank file: Bearings adds its side of a transfer for you.
 export const keptByHand = (a) => !!a && !a.lastImportAt;
 
@@ -123,14 +138,20 @@ export function autoSort(txns, rules, cats, accounts) {
   const changed = new Map();
   const cur = (t) => changed.get(t.id) || t;
   const put = (t) => changed.set(t.id, t);
+  const cashId = [...acct.values()].filter((a) => a.kind === 'cash').sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0))[0]?.id || null;
 
   // 1. Your rules.
   for (const t of live) {
     if (t.sortedBy === 'hand' || t.sortedBy === 'pair') continue;
     const r = bestRule(rules, sortKey(t.description));
-    const categoryId = r && known.has(r.categoryId) ? r.categoryId : null;
+    let categoryId = r && known.has(r.categoryId) ? r.categoryId : null;
+    let otherAccountId = categoryId === TRANSFER ? r.otherAccountId || null : null;
+    // No rule: an ATM withdrawal or cash deposit moves money to or from your cash.
+    if (!categoryId && cashId && acct.get(t.accountId).kind !== 'cash' && cashMove(t.description, t.amount)) {
+      categoryId = TRANSFER;
+      otherAccountId = cashId;
+    }
     const sortedBy = categoryId ? 'rule' : null;
-    const otherAccountId = categoryId === TRANSFER ? r.otherAccountId || null : null;
     if ((t.categoryId || null) !== categoryId || (t.sortedBy || null) !== sortedBy || (t.otherAccountId || null) !== otherAccountId) {
       put({ ...t, categoryId, sortedBy, otherAccountId });
     }
@@ -181,7 +202,9 @@ export function autoSort(txns, rules, cats, accounts) {
         accountId: other.id,
         date: t.date,
         amount: -t.amount,
-        description: `${t.amount > 0 ? 'Transfer to' : 'Transfer from'} ${self.name}`,
+        description: other.kind === 'cash'
+          ? `${t.amount > 0 ? 'Deposited to' : 'Taken out of'} ${self.name}`
+          : `${t.amount > 0 ? 'Transfer to' : 'Transfer from'} ${self.name}`,
         source: 'auto',
         categoryId: TRANSFER,
         sortedBy: 'pair',

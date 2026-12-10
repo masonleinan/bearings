@@ -20,8 +20,9 @@ import {
 } from './money.js';
 import {
   INCOME, TRANSFER, STARTERS, moneyCategories, budgetFor, sortKey, bestRule, looksLikeTransfer, guessOtherAccount,
-  autoSort, monthSummary, currentBalance,
+  autoSort, monthSummary, currentBalance, cashMove, CASH_SPENT, TIPS,
 } from './budget.js';
+import { countResult, tipsToAsk, tipsSummary } from './cash.js';
 import {
   billKey, keyMatches, billDates, billCycle, findBills, plannedMonths, plannedFor, goalShares, goalSaved, goalMonthly,
   reminders, setAsideTotal, plannedHeld, monthsAfter, weeklyReady,
@@ -279,7 +280,7 @@ eq('newer of two equal rules wins', bestRule([rule('a b', 'old', 1), rule('a b',
 
 // Budget: categories and amounts
 const startList = moneyCategories([]);
-eq('suggested categories', [startList.length, startList[0].id, startList[1].id, startList.filter((c) => c.kind === 'spend').length], [11, INCOME, TRANSFER, 9]);
+eq('suggested categories', [startList.length, startList[0].id, startList[1].id, startList.filter((c) => c.kind === 'spend').length], [13, INCOME, TRANSFER, 10]);
 const changedList = moneyCategories([
   { id: 'mc-4', name: 'Food', kind: 'spend', order: 3, budgets: { '2026-12': 40000 } },
   { id: 'mc-10', deleted: true, name: 'Fun', kind: 'spend', order: 9 },
@@ -421,6 +422,43 @@ const strong = ['correct horse battery staple', 'maple kettle orbit 42', 'mydogs
 eq('easy passphrases are turned away', weak.filter((p) => !cx.weakPassphrase(p)), []);
 eq('good passphrases are fine', strong.filter((p) => cx.weakPassphrase(p)), []);
 
+// Cash
+eq('ATM withdrawals and cash deposits', [
+  cashMove('ATM WITHDRAWAL 1234 MAIN ST', -20000), cashMove('ATM FEE', -300), cashMove('CASH DEPOSIT BRANCH', 45000),
+  cashMove('DEPOSIT AT BRANCH 12', 30000), cashMove('MOBILE CHECK DEPOSIT', 30000), cashMove('ATM DEPOSIT', 10000),
+  cashMove('PAYROLL DIRECT DEPOSIT', 150000), cashMove('DUTCH BROS', -600), cashMove('VISA CASH ADVANCE', -10000),
+], ['out', null, 'in', 'in', null, 'in', null, null, 'out']);
+const cashAccts = [...accts, { id: 'cash', name: 'Cash', kind: 'cash', lastImportAt: null, createdAt: 5 }];
+const atm = autoSort([tx('w1', 'chk', '2026-12-05', -20000, 'ATM WITHDRAWAL MAIN ST'), tx('d1', 'chk', '2026-12-06', 45000, 'CASH DEPOSIT BRANCH')], [], cats0, cashAccts);
+eq('an ATM withdrawal moves money into cash, a deposit out of it', [
+  atm.changed.map((t) => [t.id, t.categoryId, t.otherAccountId]), atm.add.map((a) => [a.forId, a.record.accountId, a.record.amount, a.record.description]),
+], [[['w1', TRANSFER, 'cash'], ['d1', TRANSFER, 'cash']], [['w1', 'cash', 20000, 'Taken out of ICCU Checking'], ['d1', 'cash', -45000, 'Deposited to ICCU Checking']]]);
+eq('without a cash account they stay unsorted', autoSort([tx('w1', 'chk', '2026-12-05', -20000, 'ATM WITHDRAWAL')], [], cats0, accts).changed.length, 0);
+const cashAcct = { id: 'cash', kind: 'cash', balance: { amount: 30000, asOf: '2026-12-01', by: 'hand', setAt: 1 } };
+const cashTx = [tx('c1', 'cash', '2026-12-03', 8000, 'Tips', { categoryId: TIPS }), tx('c2', 'cash', '2026-12-05', 20000, 'Transfer from ICCU Checking')];
+eq('counting: spent, more, and the same', [countResult(cashAcct, cashTx, 50000), countResult(cashAcct, cashTx, 60000), countResult(cashAcct, cashTx, 58000)],
+  [{ expected: 58000, diff: -8000 }, { expected: 58000, diff: 2000 }, { expected: 58000, diff: 0 }]);
+const workCats = [{ id: 'cw', name: 'Work' }, { id: 'ch', name: 'Home' }];
+const shifts = [
+  { id: 'sh', title: 'Work', categoryId: 'cw', repeat: { unit: 'week', every: 1, days: [1, 2, 3, 4, 5] }, startDate: '2026-11-02', start: 840, end: 1320 },
+  { id: 'gym', title: 'Gym', categoryId: 'ch', date: '2026-12-09', start: 360, end: 420 },
+];
+const askIn = (txns = [], plans = []) => ({ events: shifts, categories: workCats, txns, plans });
+eq('asks for tips after shifts that ended, until answered', [
+  tipsToAsk(askIn(), '2026-12-09', 900).map((a) => a.key),
+  tipsToAsk(askIn(), '2026-12-09', 1330).map((a) => a.key),
+  tipsToAsk(askIn([tx('t', 'cash', '2026-12-08', 5000, 'Tips', { categoryId: TIPS, shiftKey: 'sh|2026-12-08' })], [{ kind: 'noTips', key: 'sh|2026-12-09' }]), '2026-12-09', 1330).length,
+  tipsToAsk({ ...askIn(), categories: [{ id: 'cw', name: 'Job' }] }, '2026-12-09', 1330).length,
+], [['sh|2026-12-08'], ['sh|2026-12-08', 'sh|2026-12-09'], 0, 0]);
+eq('tips this week and month, per shift', tipsSummary([
+  tx('a', 'cash', '2026-12-01', 6000, 'Tips', { categoryId: TIPS, shiftKey: 'sh|2026-12-01' }),
+  tx('b', 'cash', '2026-12-07', 4000, 'Tips', { categoryId: TIPS, shiftKey: 'sh|2026-12-07' }),
+  tx('c', 'cash', '2026-12-08', 5000, 'Tips', { categoryId: TIPS, shiftKey: 'sh|2026-12-08' }),
+  tx('d', 'cash', '2026-12-08', 1000, 'Tips', { categoryId: TIPS }),
+  tx('e', 'cash', '2026-11-28', 9000, 'Tips', { categoryId: TIPS, shiftKey: 'sh|2026-11-28' }),
+], '2026-12-09'), { week: 10000, month: 16000, shifts: 3, perShift: 5000 });
+eq('cash spending and tips are suggested categories', [CASH_SPENT, TIPS].map((id) => moneyCategories([]).find((c) => c.id === id)?.kind), ['spend', 'income']);
+
 // Planned expenses: weekly, and taking from one
 const wk = { kind: 'planned', amount: 10000, weekly: 2500, start: '2026-12-28', date: '2027-01-18', from: '2026-12' };
 eq('weekly: set aside week by week, ready on the last week', [plannedFor(wk, '2026-12'), plannedFor(wk, '2027-01'), plannedHeld(wk, '2026-12'), weeklyReady('2026-12-28', 10000, 2500)],
@@ -460,6 +498,8 @@ eq('pay every two weeks is found', pays.map((p) => [p.key, p.amount, p.days, p.l
 eq('fits when: the budget starts over, the next payday, or not by waiting', [
   fitsOn(pic, aData, shop, 7000, pays), fitsOn(pic, aData, other, 70000, pays), fitsOn(pic, aData, other, 70000, []), fitsOn(pic, aData, shop, 70000, pays)],
   ['2027-01-01', '2026-12-17', null, null]);
+const withCash = moneyPicture({ ...aData, accounts: [...aAccts, { id: 'cash', name: 'Cash', kind: 'cash', lastImportAt: null, balance: { amount: 64000, asOf: '2026-12-09', by: 'hand', setAt: 1 } }] }, '2026-12-09');
+eq('cash is its own number, not part of what is to spare', [withCash.cash, withCash.spare, pic.cash], [64000, pic.spare, null]);
 eq('weekly suggestion in whole $5', [suggestWeekly(7000), suggestWeekly(100), suggestWeekly(70000)], [2000, 500, 17500]);
 
 async function cryptoChecks() {
