@@ -54,7 +54,8 @@ Cash is an account you keep by hand. Count it now and then: less than Bearings e
 Cash spending, more waits for you to sort. You can also write down a cash purchase in any
 category. ATM withdrawals and cash deposits in your bank files move money into and out of it.
 After a shift in your calendar's Work category ends, Today asks for that shift's tips (or "No
-tips"), and the cash section shows tips this week, this month and per shift. Cash shows on its
+tips"), with a box for cash and one for each account kept by hand (no bank files, like a pay
+app), so tips can go to either or both; the cash section shows tips this week, this month and per shift. Cash shows on its
 own in the money line and in "Can I afford it?", where it's offered as a way to pay when the
 bank side is short, rather than being added to what's to spare.
 

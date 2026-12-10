@@ -22,7 +22,7 @@ import {
   INCOME, TRANSFER, STARTERS, moneyCategories, budgetFor, sortKey, bestRule, looksLikeTransfer, guessOtherAccount,
   autoSort, monthSummary, currentBalance, cashMove, CASH_SPENT, TIPS,
 } from './budget.js';
-import { countResult, tipsToAsk, tipsSummary } from './cash.js';
+import { countResult, tipsToAsk, tipsSummary, tipAccounts } from './cash.js';
 import {
   billKey, keyMatches, billDates, billCycle, findBills, plannedMonths, plannedFor, goalShares, goalSaved, goalMonthly,
   reminders, setAsideTotal, plannedHeld, monthsAfter, weeklyReady,
@@ -461,6 +461,17 @@ eq('tips this week and month, per shift', tipsSummary([
   tx('d', 'cash', '2026-12-08', 1000, 'Tips', { categoryId: TIPS }),
   tx('e', 'cash', '2026-11-28', 9000, 'Tips', { categoryId: TIPS, shiftKey: 'sh|2026-11-28' }),
 ], '2026-12-09'), { week: 10000, month: 16000, shifts: 3, perShift: 5000 });
+eq('tips can go to cash or an account kept by hand', tipAccounts([
+  { id: 'br', name: 'Branch', kind: 'checking', lastImportAt: null, createdAt: 3 },
+  { id: 'ff', name: 'First Fed', kind: 'checking', lastImportAt: 5, fileKeys: ['k'], createdAt: 1 },
+  { id: 'cash', name: 'Cash', kind: 'cash', createdAt: 2 },
+  { id: 'loan', name: 'Loan', kind: 'loan', lastImportAt: null },
+  { id: 'old', name: 'Old', kind: 'other', deleted: true },
+]).map((a) => a.id), ['cash', 'br']);
+eq('two places for one shift count as one shift', tipsSummary([
+  tx('a', 'cash', '2026-12-09', 3000, 'Tips', { categoryId: TIPS, shiftKey: 'sh|2026-12-09' }),
+  tx('b', 'br', '2026-12-09', 4500, 'Tips', { categoryId: TIPS, shiftKey: 'sh|2026-12-09' }),
+], '2026-12-10').perShift, 7500);
 eq('cash spending and tips are suggested categories', [CASH_SPENT, TIPS].map((id) => moneyCategories([]).find((c) => c.id === id)?.kind), ['spend', 'income']);
 
 // Planned expenses: weekly, and taking from one

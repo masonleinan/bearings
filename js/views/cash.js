@@ -2,7 +2,7 @@
 
 import { state, save, live, stableId } from '../store.js';
 import { CASH_SPENT, TIPS, currentBalance } from '../budget.js';
-import { cashAccounts, countResult, tipsToAsk, tipsSummary } from '../cash.js';
+import { cashAccounts, tipAccounts, countResult, tipsToAsk, tipsSummary } from '../cash.js';
 import { fmtMoney, fmtSigned, parseMoney } from '../money.js';
 import { esc, onAction, openDialog, closeDialog } from '../ui.js';
 import { withUndo } from '../undo.js';
@@ -11,6 +11,7 @@ import { catOptions, sortAll } from './budget.js';
 import { plural, account, shortDate, amountValue, closeButton, wireClose, showError } from './money-bits.js';
 
 const cashList = () => cashAccounts(state.accounts);
+const tipList = () => tipAccounts(state.accounts);
 const balanceOf = (a) => currentBalance(a, state.transactions);
 
 /* ---------- On the Money screen ---------- */
@@ -134,14 +135,14 @@ onAction('cash-count', (el) => countDialog(account(el.dataset.id)));
 
 const shiftLabel = (s, today) => `${s.date === today ? 'today' : dayWord(s.date, today)}, ${fmtRangeShort(s.start, s.end)}`;
 
-async function addTips(cents, date, key) {
-  const a = cashList()[0];
+async function addTips(cents, date, key, accountId) {
+  const a = tipList().find((x) => x.id === accountId) || tipList()[0];
   if (!a) return null;
   await save('transactions', {
     accountId: a.id, date, amount: cents, description: 'Tips', source: 'hand', note: '',
     categoryId: TIPS, sortedBy: 'hand', ...(key ? { shiftKey: key } : {}),
   });
-  return `Added ${fmtMoney(cents)} in tips`;
+  return `Added ${fmtMoney(cents)} in tips${tipList().length > 1 ? ` to ${a.name}` : ''}`;
 }
 
 function entryDialog(kind) {
@@ -155,6 +156,8 @@ function entryDialog(kind) {
         <input name="amount" class="money-input" inputmode="decimal" placeholder="0.00" autocomplete="off"></label>
       <label class="field field-inline"><span class="label">Date</span><input type="date" name="date" value="${today}" max="${today}"></label>
     </div>
+    ${tips && tipList().length > 1 ? `<label class="field field-inline"><span class="label">Into</span><select name="into">
+      ${tipList().map((a) => `<option value="${esc(a.id)}">${esc(a.name)}</option>`).join('')}</select></label>` : ''}
     ${tips && asks.length ? `<label class="field field-inline"><span class="label">Shift</span><select name="shift">
       ${asks.map((s) => `<option value="${esc(s.key)}|${s.date}">${esc(shiftLabel(s, today))}</option>`).join('')}<option value="">Not from a shift</option></select></label>` : ''}
     ${tips ? '' : `<label class="field"><span class="label">What for</span>
@@ -183,7 +186,7 @@ function entryDialog(kind) {
     await withUndo(async () => {
       if (tips) {
         const key = f.shift?.value ? f.shift.value.split('|').slice(0, 2).join('|') : null;
-        const msg = await addTips(Math.abs(c), date, key);
+        const msg = await addTips(Math.abs(c), date, key, f.into?.value);
         closeDialog();
         return msg;
       }
@@ -207,21 +210,28 @@ const askData = () => ({ events: state.events, categories: state.categories, txn
 
 // "Tips from your shift, 2 to 10pm?" for each work shift that ended, until you answer.
 export function tipsAsk(ctx) {
-  if (!cashList().length) return '';
+  const places = tipList();
+  if (!places.length) return '';
   const asks = tipsToAsk(askData(), ctx.today, ctx.nowMin);
   if (!asks.length) return '';
+  const boxes = places.length === 1
+    ? `<input name="amt-${esc(places[0].id)}" class="money-input small" inputmode="decimal" placeholder="0.00" autocomplete="off" aria-label="Tips">`
+    : places.map((a) => `<label class="tips-into"><span>${esc(a.name)}</span><input name="amt-${esc(a.id)}" class="money-input small" inputmode="decimal" placeholder="0.00" autocomplete="off" aria-label="Tips in ${esc(a.name)}"></label>`).join('');
   return asks.map((s) => `<form class="tips-ask" data-form="tips-quick" data-key="${esc(s.key)}" data-date="${s.date}" novalidate>
-    <label><span>Tips from your shift ${esc(shiftLabel(s, ctx.today))}?</span>
-      <input name="amount" class="money-input small" inputmode="decimal" placeholder="0.00" autocomplete="off" aria-label="Tips"></label>
+    <div class="tips-q"><span>Tips from your shift ${esc(shiftLabel(s, ctx.today))}?</span>${boxes}</div>
     <button type="submit" class="btn small primary">Add</button>
     <button type="button" class="btn small ghost" data-action="tips-none" data-key="${esc(s.key)}">No tips</button>
   </form>`).join('');
 }
 
 onAction('form:tips-quick', async (form) => {
-  const c = parseMoney(form.elements.amount.value);
-  if (!c) return form.elements.amount.focus();
-  await withUndo(() => addTips(Math.abs(c), form.dataset.date, form.dataset.key));
+  const got = tipList().map((a) => ({ a, c: parseMoney(form.elements[`amt-${a.id}`]?.value || '') })).filter((x) => x.c);
+  if (!got.length) return form.querySelector('input')?.focus();
+  await withUndo(async () => {
+    for (const { a, c } of got) await addTips(Math.abs(c), form.dataset.date, form.dataset.key, a.id);
+    const total = got.reduce((n, x) => n + Math.abs(x.c), 0);
+    return got.length === 1 ? `Added ${fmtMoney(total)} in tips${tipList().length > 1 ? ` to ${got[0].a.name}` : ''}` : `Added ${fmtMoney(total)} in tips: ${got.map((x) => `${fmtMoney(Math.abs(x.c))} ${x.a.name}`).join(', ')}`;
+  });
 });
 
 onAction('tips-none', async (el) => {

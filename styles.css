@@ -962,7 +962,8 @@ body.gated main { display: grid; justify-items: center; align-content: start; pa
 .cash-recent li { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 12px; align-items: baseline; padding: 6px 4px; border-bottom: 1px solid var(--contour); }
 .cash-recent li > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tips-ask { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 10px; margin: -6px 0 18px; padding: 10px 12px; border: 1px solid var(--contour); border-radius: 10px; }
-.tips-ask label { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 10px; flex: 1 1 auto; }
+.tips-ask .tips-q { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 10px; flex: 1 1 auto; }
+.tips-into { display: inline-flex; align-items: center; gap: 6px; color: var(--ink-2); font-size: .92rem; }
 .filter-steps { margin: 12px 0 0; }
 .filter-steps summary { cursor: pointer; color: var(--ink); font-weight: 600; }
 .filter-steps .steps { margin: 10px 0 8px; }

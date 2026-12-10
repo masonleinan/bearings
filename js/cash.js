@@ -3,7 +3,8 @@
 // Cash is an account of kind 'cash', kept by hand. ATM withdrawals and cash deposits in a bank
 // file move money in and out of it (budget.js). Counting it adds the difference since it was
 // last known: less than expected is cash spending, more is left for you to sort. Tips are
-// income in the Tips category, asked for after each shift in your Work category.
+// income in the Tips category, asked for after each shift in your Work category. They can go
+// into your cash or an account kept by hand (one with no bank files, like a pay app's).
 
 import { addDays, diffDays } from './dates.js';
 import { eventOccurrences } from './plan.js';
@@ -18,6 +19,13 @@ export function countResult(account, txns, counted) {
   if (!b) return { expected: null, diff: 0 };
   return { expected: b.amount, diff: counted - b.amount };
 }
+
+// Where tips can go: cash first, then everyday accounts kept by hand (no bank files imported).
+export const tipAccounts = (accounts) => [
+  ...cashAccounts(accounts),
+  ...accounts.filter((a) => !a.deleted && (a.kind === 'checking' || a.kind === 'other') && !a.lastImportAt && !(a.fileKeys || []).length)
+    .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0)),
+];
 
 /* ---------- Tips after shifts ---------- */
 
