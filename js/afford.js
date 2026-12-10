@@ -11,6 +11,7 @@ import { addUnits } from './repeat.js';
 import { TRANSFER, budgetFor, monthSummary, currentBalance } from './budget.js';
 import { billKey, billCycle, billDates, plannedHeld, plannedFor, goalShares, goalSaved, goalMonthly, monthIndex, monthKey } from './plans.js';
 
+// Not savings, cash or loans: a loan's balance is what's owed on it, not money to spend.
 export const EVERYDAY = new Set(['checking', 'card', 'other']);
 
 const byDate = (a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0);

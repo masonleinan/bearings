@@ -40,7 +40,7 @@ function accountItem(a, today) {
   return `<li class="acct">
     <div class="acct-main"><b>${esc(a.name)}</b><span class="acct-sub">${sub.join(' · ')}</span></div>
     <div class="acct-bal">${bal
-      ? `<span class="acct-amt">${fmtMoney(bal.amount)}</span><span class="acct-asof">as of ${shortDate(bal.asOf, today)}</span>`
+      ? `<span class="acct-amt">${a.kind === 'loan' && bal.amount < 0 ? `${fmtMoney(-bal.amount)} owed` : fmtMoney(bal.amount)}</span><span class="acct-asof">as of ${shortDate(bal.asOf, today)}</span>`
       : '<span class="acct-asof">No balance yet</span>'}</div>
     <button class="btn ghost small" data-action="money-edit-account" data-id="${esc(a.id)}" aria-label="${esc(`Edit ${a.name}`)}">Edit</button>
   </li>`;
@@ -192,7 +192,7 @@ function accountDialog(a) {
         <span>as of</span>
         <input type="date" name="asOf" value="${esc(bal?.asOf || todayKey())}" aria-label="Balance as of">
       </div>
-      <p class="hint">Bank files that include the balance update it when you import them. If yours don't, type it here. A credit card's balance owed goes in as minus.</p>
+      <p class="hint">Bank files that include the balance update it when you import them. If yours don't, type it here. A credit card's or loan's balance owed goes in as minus.</p>
     </fieldset>
     <p class="form-error" role="alert"></p>
     <footer class="editor-actions">

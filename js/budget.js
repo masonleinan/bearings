@@ -174,7 +174,9 @@ export function autoSort(txns, rules, cats, accounts) {
       if (y.otherAccountId && y.otherAccountId !== x.accountId) continue;
       const gap = Math.abs(diffDays(x.date, y.date));
       if (gap > PAIR_DAYS) continue;
-      const card = acct.get(x.accountId).kind === 'card' || acct.get(y.accountId).kind === 'card';
+      // Money into a card or loan account from another account is a payment toward it.
+      const owed = (k) => k === 'card' || k === 'loan';
+      const card = owed(acct.get(x.accountId).kind) || owed(acct.get(y.accountId).kind);
       const marked = x.categoryId === TRANSFER || y.categoryId === TRANSFER;
       if (!(marked || card || looksLikeTransfer(x.description) || looksLikeTransfer(y.description))) continue;
       if (!best || gap < best.gap) best = { y, gap };

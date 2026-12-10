@@ -503,6 +503,14 @@ eq('fits when: the budget starts over, the next payday, or not by waiting', [
   ['2027-01-01', '2026-12-17', null, null]);
 const withCash = moneyPicture({ ...aData, accounts: [...aAccts, { id: 'cash', name: 'Cash', kind: 'cash', lastImportAt: null, balance: { amount: 64000, asOf: '2026-12-09', by: 'hand', setAt: 1 } }] }, '2026-12-09');
 eq('cash is its own number, not part of what is to spare', [withCash.cash, withCash.spare, pic.cash], [64000, pic.spare, null]);
+const loanAcct = { id: 'ln', name: 'Signature Loan', kind: 'loan', lastImportAt: 1, balance: { amount: -130240, asOf: '2026-12-09', by: 'file', setAt: 1 } };
+const withLoan = moneyPicture({ ...aData, accounts: [...aAccts, loanAcct] }, '2026-12-09');
+eq('a loan owed is not taken from what is to spare', [withLoan.balance, withLoan.spare], [pic.balance, pic.spare]);
+const loanTx = [...monthly('li', 'SINGLE LIFE SIMPLE INSURANCE', [127], ['2026-10-01', '2026-11-01', '2026-12-01'])].map((t) => ({ ...t, accountId: 'ln' }));
+eq('charges inside a loan are not bills to pay', findBills(loanTx, [...accts, loanAcct], [], '2026-12-09').length, 0);
+const loanPay = autoSort([tx('lp1', 'chk', '2026-11-19', -11293, 'ACME EXT TRANS WEB'), tx('lp2', 'ln', '2026-11-19', 11293, 'ACME EXT TRANS')], [], cats0, [...accts, loanAcct]);
+eq('a payment into a loan pairs as a transfer', loanPay.changed.map((t) => [t.id, t.categoryId, t.otherAccountId]).sort(), [['lp1', TRANSFER, 'ln'], ['lp2', TRANSFER, 'chk']]);
+eq('loan from an OFX credit line', readOfx('<OFX><BANKMSGSRSV1><STMTTRNRS><STMTRS><BANKACCTFROM><ACCTID>123456789<ACCTTYPE>CREDITLINE</BANKACCTFROM><BANKTRANLIST></BANKTRANLIST></STMTRS></STMTTRNRS></BANKMSGSRSV1></OFX>')[0]?.kind, 'loan');
 eq('weekly suggestion in whole $5', [suggestWeekly(7000), suggestWeekly(100), suggestWeekly(70000)], [2000, 500, 17500]);
 
 async function cryptoChecks() {

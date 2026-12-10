@@ -12,6 +12,7 @@ export const KINDS = [
   { id: 'card', name: 'Credit card' },
   { id: 'other', name: 'Other' },
   { id: 'cash', name: 'Cash' },
+  { id: 'loan', name: 'Loan' },
 ];
 export const kindName = (id) => (KINDS.find((k) => k.id === id) || KINDS[3]).name;
 
@@ -228,7 +229,7 @@ export function readOfx(text) {
     return {
       account: leaf(b, 'ACCTID'),
       card,
-      kind: card ? 'card' : type === 'CHECKING' ? 'checking' : /SAVINGS|MONEYMRKT/.test(type) ? 'savings' : 'other',
+      kind: card ? 'card' : type === 'CHECKING' ? 'checking' : /SAVINGS|MONEYMRKT/.test(type) ? 'savings' : type === 'CREDITLINE' ? 'loan' : 'other',
       items: items.filter((i) => i.date && i.amount != null),
       problems: items.filter((i) => !i.date || i.amount == null).length,
       balance: amount != null && asOf ? { amount, asOf } : null,

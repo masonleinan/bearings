@@ -46,6 +46,10 @@ and gets a reminder task the same way. Savings goals are tracked by an account's
 split between goals that share an account. The month's setting aside shows beside the budget.
 Reminder tasks get ids made from the bill and due date, so two devices never add the same one twice.
 
+A Loan account (from an OFX credit line, or picked by hand) shows what's owed on it. It isn't counted
+as money to spend, payments into it pair as transfers, and charges inside it (its interest or
+insurance) aren't offered as bills.
+
 Cash is an account you keep by hand. Count it now and then: less than Bearings expected goes to
 Cash spending, more waits for you to sort. You can also write down a cash purchase in any
 category. ATM withdrawals and cash deposits in your bank files move money into and out of it.
