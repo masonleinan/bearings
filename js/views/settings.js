@@ -11,6 +11,7 @@ import { icon } from '../icons.js';
 import { fmtLong, toKey, todayKey, diffDays } from '../dates.js';
 import { MIN_PASSPHRASE, newPassphraseError, recoveryKeyBlock } from './lock.js';
 import * as sync from '../sync.js';
+import * as google from '../google.js';
 
 const LOCK_AFTER = [1, 5, 15, 30, 60];
 const minutesLabel = (m) => (m === 60 ? '1 hour' : m === 1 ? '1 minute' : `${m} minutes`);
@@ -57,6 +58,27 @@ function syncBlock() {
     </section>`;
 }
 
+function googleBlock() {
+  const { on, connected, problem } = google.status();
+  return `<section class="block">
+      <h2>Google Calendar</h2>
+      <p class="set-note ${problem || (on && !connected) ? 'is-warn' : ''}" id="google-state">${esc(google.describe())}</p>
+      <ul class="set-list">
+        ${on
+          ? `${connected
+              ? row('Sync now', 'Bearings syncs every minute while it\'s open. This checks right away.',
+                `<button class="btn" data-action="set-google-sync">Sync now</button>`)
+              : row('Sign in again', 'Google lets Bearings in for an hour at a time, and not after reloading. This opens a Google window; it closes by itself if you\'re still signed in.',
+                `<button class="btn primary" data-action="set-google-sync">Sign in to Google</button>`)}
+            ${row('Disconnect', 'Stops syncing. The Bearings calendar stays in Google, and everything stays here.',
+              `<button class="btn" data-action="set-google-off">Disconnect...</button>`)}`
+          : row('Connect Google Calendar', 'Makes a calendar called Bearings in your Google account and keeps it in step: events both ways, and your scheduled tasks shown there.',
+              `<button class="btn primary" data-action="set-google-on">Connect</button>`)}
+      </ul>
+      <p class="hint">Bearings can only see and change the calendar it makes, not your others. Events go straight between this browser and Google; your sync server never sees them. Tasks changed in Google are put back: change them here.</p>
+    </section>`;
+}
+
 export function render() {
   const s = state.settings;
   const name = deviceName();
@@ -100,6 +122,8 @@ export function render() {
 
     ${syncBlock()}
 
+    ${googleBlock()}
+
     <section class="block">
       <h2>Backups</h2>
       ${backupLine()}
@@ -122,7 +146,10 @@ export function render() {
           : sync.available()
             ? '<li>Bearings has no account. Your data stays on this device unless you turn on sync or download a backup.</li>'
             : '<li>Bearings has no account and no server of its own. Your data stays on this device unless you download a backup.</li>'}
-        <li>No ads, analytics or trackers. The page is set to refuse connections to any other site.</li>
+        ${google.isOn()
+          ? `<li>Google Calendar: the Bearings calendar in your Google account has your events and scheduled tasks, unencrypted, like any Google calendar. Google can read it. Bearings reaches only that calendar.</li>`
+          : ''}
+        <li>No ads, analytics or trackers. The page is set to refuse connections to sites other than ${google.isOn() ? 'your sync server and Google Calendar' : 'your sync server'}.</li>
         <li>GitHub Pages hosts the app's code, so GitHub can see when the page loads, like any website. It never sees what's inside Bearings.</li>
         <li>Backups stay encrypted. Each one opens with the passphrase or recovery key you had when you made it.</li>
         <li>There's no reset by email. If you forget your passphrase and lose your recovery key, nobody can get the data back.</li>
@@ -389,5 +416,47 @@ onAction('form:set-sync-off', async (form) => {
     closeDialog();
     rerender();
     toast(erase ? "Sync is off and the server's copy is erased" : 'Sync is off on this device');
+  }
+});
+
+/* ---------- Google Calendar ---------- */
+
+const googleConnect = async (el, first) => {
+  const signing = google.connect(); // opens Google's window now, while it's still the click
+  el.disabled = true;
+  try {
+    await signing;
+    toast(google.status().problem ? google.describe() : first ? 'Google Calendar connected' : 'Synced with Google Calendar');
+  } catch (err) {
+    toast(google.problemText(err));
+  } finally {
+    el.disabled = false;
+    rerender();
+  }
+};
+
+onAction('set-google-on', (el) => googleConnect(el, true));
+
+onAction('set-google-sync', async (el) => {
+  if (!google.hasKey()) return googleConnect(el, false);
+  el.disabled = true;
+  await google.syncNow();
+  el.disabled = false;
+  toast(google.status().problem ? google.describe() : 'Synced with Google Calendar');
+});
+
+onAction('set-google-off', () => {
+  openDialog(`<form class="editor" data-form="set-google-off" novalidate>
+    ${dialogHead('Disconnect Google Calendar?')}
+    <p class="confirm-text">Bearings stops syncing with Google, on every device you've linked. The Bearings calendar stays in your Google account with what's in it now; delete it in Google Calendar if you don't want it. Nothing here changes.</p>
+    ${dialogFoot('Disconnect')}
+  </form>`);
+});
+
+onAction('form:set-google-off', async (form) => {
+  const ok = await busy(form, 'Disconnecting...', () => google.disconnect());
+  if (ok) {
+    closeDialog();
+    toast('Google Calendar disconnected');
   }
 });

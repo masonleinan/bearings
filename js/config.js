@@ -11,3 +11,9 @@ const LOCAL = ['localhost', '127.0.0.1'].includes(location.hostname);
 const live = !LOCAL || new URLSearchParams(location.search).has('live');
 
 export const SYNC_URL = live ? LIVE_SYNC_URL : `${location.origin}/sync`;
+
+// Google Calendar: the "Bearings web" sign-in key in the Bearings Google Cloud project. A client ID
+// isn't a secret; Google only lets it sign in from the addresses listed on it (the live site and
+// the local copies on port 5180). Bearings uses no client secret.
+export const GOOGLE_CLIENT_ID = '701487944079-njlaujtin02ukhrkqqvbc1te0gsav9r0.apps.googleusercontent.com';
+export const GOOGLE_SCOPE = 'https://www.googleapis.com/auth/calendar.app.created';

@@ -27,6 +27,9 @@ import {
   billKey, keyMatches, billDates, billCycle, findBills, plannedMonths, plannedFor, goalShares, goalSaved, goalMonthly,
   reminders, setAsideTotal, plannedHeld, monthsAfter, weeklyReady,
 } from './plans.js';
+import {
+  googleId, bearingsId, toRrule, fromRrule, canonEvent, canonFromGoogle, googleEvent, googleTask, plan as gplan, groupListing, instanceId,
+} from './gcal.js';
 import { moneyPicture, checkPurchase, fitsOn, findPay, suggestWeekly } from './afford.js';
 
 const results = [];
@@ -658,6 +661,97 @@ async function sendToStandIn(route, body) {
 async function sendToLive(route, body) {
   const res = await fetch(`${LIVE_SYNC_URL}/${route}`, { method: 'POST', body: JSON.stringify(body), credentials: 'omit', cache: 'no-store' });
   return { status: res.status, body: await res.json() };
+}
+
+/* ---------- Google Calendar ---------- */
+{
+  const TZ = 'America/Los_Angeles';
+  eq('google id round trip', bearingsId(googleId('event', 'k3x-9_Q')), { kind: 'event', id: 'k3x-9_Q' });
+  eq('google task id', bearingsId(googleId('task', 'abc')).kind, 'task');
+  eq('google id uses allowed letters', /^[0-9a-v]{5,1024}$/.test(googleId('event', 'Zz-_09')), true);
+  eq('not a bearings id', bearingsId('abc123xyz'), null);
+
+  const rt = (rule, anchor) => fromRrule(toRrule(rule, anchor), anchor);
+  eq('rrule weekly', toRrule({ unit: 'week', every: 1, days: [1, 3, 5] }, MON), 'RRULE:FREQ=WEEKLY;BYDAY=MO,WE,FR');
+  eq('rrule weekly round trip', rt({ unit: 'week', every: 2, days: [5, 1], until: null }, MON), { unit: 'week', every: 2, until: null, days: [1, 5] });
+  eq('rrule monthly nth', toRrule({ unit: 'month', every: 1, monthBy: 'nth' }, '2026-12-15'), 'RRULE:FREQ=MONTHLY;BYDAY=3TU');
+  eq('rrule monthly last round trip', rt({ unit: 'month', every: 1, monthBy: 'last' }, '2026-12-29').monthBy, 'last');
+  eq('rrule monthly date round trip', rt({ unit: 'month', every: 3, monthBy: 'date' }, '2026-12-31'), { unit: 'month', every: 3, until: null, monthBy: 'date' });
+  eq('rrule yearly round trip', rt({ unit: 'year', every: 1 }, '2026-12-08'), { unit: 'year', every: 1, until: null });
+  eq('rrule until round trip', rt({ unit: 'day', every: 1, until: '2027-01-15' }, MON).until, '2027-01-15');
+  eq('rrule count', fromRrule('RRULE:FREQ=DAILY;COUNT=3', MON).until, '2026-12-09');
+  eq('rrule Bearings can\'t show', fromRrule('RRULE:FREQ=MONTHLY;BYDAY=MO,TU', MON), null);
+  eq('rrule weekly from Google with no days', fromRrule('RRULE:FREQ=WEEKLY', MON).days, [1]);
+
+  // Google sends back what it was given; times come back with the zone's offset in real use.
+  const echo = (w, updated = '2026-12-08T10:00:00Z') => ({ master: { ...w.body, updated }, instances: w.instances.map((i) => ({ ...i, updated, recurringEventId: w.gid, originalStartTime: { dateTime: i.id.slice(-16).replace(/^(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)Z$/, '$1-$2-$3T$4:$5:$6Z') } })) });
+  const once = { id: 'e1', title: 'Dentist', categoryId: 'c1', repeat: 'once', date: MON, start: 540, end: 600, updatedAt: 100 };
+  const weekly = {
+    id: 'e2', title: 'Shift', categoryId: 'c2', repeat: { unit: 'week', every: 1, days: [2, 4], until: null }, startDate: MON, start: 1020, end: 1320, updatedAt: 100,
+    exceptions: { '2026-12-08': { cancelled: true }, '2026-12-10': { title: 'Shift (late)', categoryId: 'c2', start: 1080, end: 1380 }, '2026-12-09': { cancelled: true } },
+  };
+  eq('event survives the trip to Google', canonFromGoogle(echo(googleEvent(once, TZ)).master), canonEvent(once));
+  const wg = echo(googleEvent(weekly, TZ));
+  eq('repeating event with changed days survives the trip', canonFromGoogle(wg.master, wg.instances), canonEvent(weekly));
+  eq('a cancelled day becomes EXDATE', googleEvent(weekly, TZ).body.recurrence[1], `EXDATE;TZID=${TZ}:20261208T170000`);
+  eq('a day not on the repeat is left out', Object.keys(canonEvent(weekly).ex), ['2026-12-08', '2026-12-10']);
+  eq('changed day id', googleEvent(weekly, TZ).instances[0].id, instanceId(googleId('event', 'e2'), '2026-12-10', 1020));
+  eq('all-day Google event is skipped', canonFromGoogle({ summary: 'Holiday', start: { date: MON }, end: { date: '2026-12-08' } }), null);
+  eq('past midnight is cut at midnight', canonFromGoogle({ summary: 'Late', start: { dateTime: `${MON}T23:00:00` }, end: { dateTime: '2026-12-08T01:00:00' } }).end, 1440);
+  eq('ends at midnight', googleEvent({ ...once, start: 1380, end: 1440 }, TZ).body.end.dateTime, '2026-12-08T00:00:00');
+
+  const G = (...ws) => new Map(ws.map((w) => [w.gid, w.master ? w : echo(w)]));
+  const base = { tasks: [], tz: TZ };
+  let p = gplan({ ...base, events: [once], google: new Map(), map: {} });
+  eq('new Bearings event goes to Google', [p.toGoogle.length, p.toGoogle[0].exists], [1, false]);
+  const g1 = { gid: googleId('event', 'e1'), ...echo(googleEvent(once, TZ)) };
+  p = gplan({ ...base, events: [once], google: new Map([[g1.gid, g1]]), map: {} });
+  eq('same on both sides: just remembered', [p.toGoogle.length, p.toBearings.length, Object.keys(p.agree)], [0, 0, ['e1']]);
+  const synced = { e1: { g: Date.parse('2026-12-08T10:00:00Z'), b: 100 } };
+  p = gplan({ ...base, events: [once], google: new Map([[g1.gid, g1]]), map: synced });
+  eq('nothing changed: nothing to do', [p.toGoogle.length, p.toBearings.length, Object.keys(p.agree).length], [0, 0, 0]);
+  const moved = { master: { ...g1.master, start: { dateTime: `${MON}T10:00:00` }, end: { dateTime: `${MON}T11:00:00` }, updated: '2026-12-08T12:00:00Z' }, instances: [] };
+  p = gplan({ ...base, events: [once], google: new Map([[g1.gid, moved]]), map: synced });
+  eq('moved in Google: moved in Bearings', [p.toBearings[0]?.id, p.toBearings[0]?.fields.start], ['e1', 600]);
+  p = gplan({ ...base, events: [{ ...once, title: 'Dentist!', updatedAt: Date.parse('2026-12-08T13:00:00Z') }], google: new Map([[g1.gid, moved]]), map: synced });
+  eq('changed on both: the later wins', [p.toGoogle.length, p.toBearings.length], [1, 0]);
+  p = gplan({ ...base, events: [{ ...once, title: 'Dentist!', updatedAt: 150 }], google: new Map([[g1.gid, g1]]), map: synced });
+  eq('changed in Bearings: sent to Google', [p.toGoogle[0]?.exists, p.toGoogle[0]?.body.summary], [true, 'Dentist!']);
+  p = gplan({ ...base, events: [once], google: new Map([[g1.gid, { master: { ...g1.master, status: 'cancelled' }, instances: [] }]]), map: synced });
+  eq('deleted in Google: deleted in Bearings', p.deleteBearings, ['e1']);
+  p = gplan({ ...base, events: [{ ...once, deleted: true }], google: new Map([[g1.gid, g1]]), map: synced });
+  eq('deleted in Bearings: deleted in Google', [p.deleteGoogle, p.forget], [[g1.gid], ['e1']]);
+  const theirs = { id: 'abc123googlemade', summary: 'Lunch with Sam', start: { dateTime: `${MON}T12:00:00-08:00` }, end: { dateTime: `${MON}T13:00:00-08:00` }, updated: '2026-12-08T09:00:00Z' };
+  p = gplan({ ...base, events: [], google: groupListing([theirs]), map: {} });
+  eq('made in Google: added to Bearings', [p.toBearings[0]?.gid, p.toBearings[0]?.fields.title, p.toBearings[0]?.isNew], ['abc123googlemade', 'Lunch with Sam', true]);
+  p = gplan({ ...base, events: [], google: groupListing([{ ...theirs, start: { date: MON }, end: { date: '2026-12-08' } }]), map: {} });
+  eq('all-day made in Google: counted, not added', [p.toBearings.length, p.cantShow], [0, 1]);
+  p = gplan({ ...base, events: [], google: new Map([[g1.gid, g1]]), map: {} });
+  eq('another device\'s event: added with its id', p.toBearings[0]?.id, 'e1');
+
+  const earlier = { ...weekly, start: 960, end: 1260, updatedAt: 200 };
+  p = gplan({ ...base, events: [earlier], google: new Map([[googleId('event', 'e2'), wg]]), map: { e2: { g: Date.parse('2026-12-08T10:00:00Z'), b: 100 } } });
+  eq('series moved earlier: old changed day removed', [p.toGoogle[0]?.remove, p.toGoogle[0]?.instances.map((i) => i.id)], [[instanceId(googleId('event', 'e2'), '2026-12-10', 1020)], [instanceId(googleId('event', 'e2'), '2026-12-10', 960)]]);
+  const plain = { ...weekly, exceptions: {}, updatedAt: 200 };
+  p = gplan({ ...base, events: [plain], google: new Map([[googleId('event', 'e2'), wg]]), map: { e2: { g: Date.parse('2026-12-08T10:00:00Z'), b: 100 } } });
+  eq('changed day undone: reset to the series', [p.toGoogle[0]?.remove, p.toGoogle[0]?.instances[0]?.summary, p.toGoogle[0]?.instances[0]?.start.dateTime], [[], 'Shift', '2026-12-10T17:00:00']);
+  const leftover = { ...wg, instances: [...wg.instances, { id: 'x', recurringEventId: 'y', summary: 'Old', originalStartTime: { dateTime: '2026-12-10T08:00:00' }, start: { dateTime: '2026-12-10T08:00:00' }, end: { dateTime: '2026-12-10T09:00:00' } }] };
+  eq('a leftover changed day at another time is ignored', canonFromGoogle(leftover.master, leftover.instances), canonEvent(weekly));
+
+  const t1 = { id: 't1', title: 'Call bank', minutes: 30, scheduled: { date: MON, start: 600 }, updatedAt: 5 };
+  p = gplan({ ...base, events: [], tasks: [t1], google: new Map(), map: {} });
+  eq('scheduled task goes to Google', [p.toGoogle[0]?.kind, p.toGoogle[0]?.body.end.dateTime], ['task', `${MON}T10:30:00`]);
+  const gt = { gid: googleId('task', 't1'), ...echo(googleTask(t1, TZ)) };
+  p = gplan({ ...base, events: [], tasks: [t1], google: new Map([[gt.gid, gt]]), map: {} });
+  eq('task already there: nothing to do', p.toGoogle.length, 0);
+  p = gplan({ ...base, events: [], tasks: [t1], google: new Map([[gt.gid, { master: { ...gt.master, start: { dateTime: `${MON}T15:00:00` } }, instances: [] }]]), map: {} });
+  eq('task moved in Google: put back', p.toGoogle[0]?.body.start.dateTime, `${MON}T10:00:00`);
+  p = gplan({ ...base, events: [], tasks: [{ ...t1, scheduled: null }], google: new Map([[gt.gid, gt]]), map: {} });
+  eq('task unscheduled: taken off Google', p.deleteGoogle, [gt.gid]);
+  p = gplan({ ...base, events: [], tasks: [{ ...t1, doneAt: 9 }], google: new Map([[gt.gid, gt]]), map: {} });
+  eq('task done: ticked in Google', p.toGoogle[0]?.body.summary, '✓ Call bank');
+  p = gplan({ ...base, events: [], tasks: [], google: new Map([[gt.gid, gt]]), map: {} });
+  eq('task gone from Bearings: taken off Google', p.deleteGoogle, [gt.gid]);
 }
 
 // Report

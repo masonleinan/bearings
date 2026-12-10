@@ -28,6 +28,11 @@ const emit = () => listeners.forEach((fn) => fn());
 // backup replacing everything (reset).
 let hooks = {};
 export const setSyncHooks = (h) => { hooks = h; };
+// google.js hears about each record saved too, to send calendar changes to Google.
+const writeListeners = new Set();
+export const onWrite = (fn) => writeListeners.add(fn);
+// Redraws after quiet saves (Google Calendar changes brought in).
+export const emitChange = () => emit();
 
 export function uid() {
   if (globalThis.crypto?.randomUUID) return crypto.randomUUID();
@@ -225,6 +230,7 @@ function writeRecord(store, rec) {
   const next = writing.then(async () => {
     await db.put(store, await cx.seal(key, store, rec));
     hooks.write?.(store, rec.id);
+    writeListeners.forEach((fn) => fn(store, rec.id));
   });
   writing = next.catch(() => {});
   return next;
@@ -268,7 +274,10 @@ export async function saveMany(store, records) {
   const next = writing.then(async () => {
     const boxes = await Promise.all(saved.map((rec) => cx.seal(key, store, rec)));
     await db.writeAll({ [store]: { put: boxes } });
-    for (const rec of saved) hooks.write?.(store, rec.id);
+    for (const rec of saved) {
+      hooks.write?.(store, rec.id);
+      writeListeners.forEach((fn) => fn(store, rec.id));
+    }
   });
   writing = next.catch(() => {});
   await next;

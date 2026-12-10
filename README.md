@@ -64,6 +64,22 @@ recognizes from regular deposits), set aside an amount each week (saved as a pla
 move budget from another category for this month only, or take from what's set aside for a
 planned expense (made up over its remaining months). Nothing changes until you pick one.
 
+## Google Calendar
+
+Settings can connect a calendar called "Bearings" that Bearings makes in your Google account.
+Events go both ways (adding, moving, renaming and deleting, repeats and changed days included);
+scheduled tasks are shown there, and put back if they're changed in Google. All-day events and
+repeats Bearings can't do are left out. It syncs about once a minute while Bearings is open.
+
+The browser talks to the Calendar API itself (OAuth 2.0 for browser apps: no client secret, no
+outside script, no sync server). The sign-in key is the "Bearings web" client in the Bearings
+Google Cloud project, in `js/config.js`; it asks only for `calendar.app.created`, which reaches
+calendars Bearings made and no others. Google's key lasts an hour and is kept only in memory,
+so after that or a reload Settings asks to sign in again. `oauth.html` is the page Google
+returns to; it hands the key to Bearings and closes. `js/gcal.js` turns events into Google's
+form and back and decides what changes where (the later change wins); `js/google.js` signs in
+and syncs. While the Google project is in Testing, only its test users can connect.
+
 ## How your data is protected
 
 - Every record is encrypted with AES-GCM-256 before it's written to the browser's storage.
@@ -78,8 +94,10 @@ planned expense (made up over its remaining months). Nothing changes until you p
   or going unused for the chosen time clears it.
 - Backups are the same encrypted records and wrapped keys, so a backup file is as
   safe as the device's own copy.
-- The page's content security policy refuses scripts, styles and connections from any
-  other site. There are no analytics or third-party requests.
+- The page's content security policy refuses scripts and styles from any other site, and
+  connections to any but the sync server and Google Calendar. There are no analytics.
+- Google Calendar sync, when it's on, keeps the Bearings calendar's events unencrypted in
+  Google, like any Google calendar.
 - Sync sends each record exactly as it's encrypted on the device. The server can see how
   many records there are and when they change, not what they say, and a device rejects
   any record that was altered. When two devices change the same thing, the later change wins.

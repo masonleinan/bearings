@@ -14,6 +14,7 @@ import * as settings from './views/settings.js';
 import * as gate from './views/lock.js';
 import { init, subscribe, getStatus, lock, state } from './store.js';
 import * as sync from './sync.js';
+import * as google from './google.js';
 import { esc, runAction, setRenderer, takePendingFocus, dialog, closeDialog } from './ui.js';
 import { icon } from './icons.js';
 import { todayKey, nowMinutes } from './dates.js';
@@ -173,15 +174,17 @@ subscribe(render);
 
 // Settings shows how sync is going. Redraw it when that changes, unless something there is in use.
 let syncText = '';
-sync.subscribe(() => {
+const redrawSettings = () => {
   if (routeName() !== 'settings' || gate.active() || dlg.open) return;
-  const text = sync.describe();
+  const text = `${sync.describe()}|${google.describe()}`;
   if (text === syncText) return;
   syncText = text;
   const a = document.activeElement;
   if (a && main.contains(a) && a.matches('input, select, textarea')) return;
   render();
-});
+};
+sync.subscribe(redrawSettings);
+google.subscribe(redrawSettings);
 
 // If storage takes a while (an older copy open in another tab or window), say why.
 const slow = setTimeout(() => {
@@ -193,6 +196,7 @@ const slow = setTimeout(() => {
 
 init()
   .then(() => sync.init())
+  .then(() => google.init())
   .then(() => {
     clearTimeout(slow);
     render();
