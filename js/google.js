@@ -50,10 +50,11 @@ export const ready = () => anyOn() && hasKey() && wanted().every((s) => token.sc
 export const status = () => ({ on: isOn(), connected: isOn() && hasKey(GOOGLE_SCOPE), ...last, busy: !!running });
 
 class GoogleError extends Error {
-  constructor(code, status) {
+  constructor(code, status, said) {
     super(code);
     this.code = code;
     this.status = status;
+    this.said = said; // Google's own words, when it gave some
   }
 }
 
@@ -117,7 +118,11 @@ async function call(method, path, body, base = API) {
   if (res.status === 401) { token = null; throw new GoogleError('no-key', 401); }
   if (res.status === 204) return null;
   const data = await res.json().catch(() => null);
-  if (!res.ok) throw new GoogleError(res.status === 404 || res.status === 410 ? 'gone' : 'failed', res.status);
+  if (!res.ok) {
+    const e = data?.error;
+    const said = [e?.errors?.[0]?.reason || e?.status, e?.message].filter(Boolean).join(': ').slice(0, 200);
+    throw new GoogleError(res.status === 404 || res.status === 410 ? 'gone' : 'failed', res.status, said);
+  }
   return data;
 }
 
@@ -191,6 +196,8 @@ async function syncOnce() {
       last.alertProblem = null;
     } catch (err) {
       last.alertProblem = err.code || 'failed'; // kept apart, so Calendar's state stays its own
+      last.alertDetail = err.status ? `Google answered ${err.status}${err.said ? ` (${err.said})` : ''}` : `${err.name || 'Error'}: ${err.message}`.slice(0, 200);
+      console.warn('Bank alerts:', err);
       if (err.code === 'no-key' || err.code === 'offline') throw err;
     }
   }
@@ -427,7 +434,7 @@ export function describeAlerts() {
   if (!hasKey(GMAIL_SCOPE)) return 'On, but this device needs to sign in to Google again to read new alerts.';
   if (last.problem === 'offline') return "Can't reach Gmail right now. Bearings will try again.";
   if (last.alertProblem === 'no-label') return `There's no Gmail label called ${LABEL} yet. Make the Gmail filter below, then Bearings will find it.`;
-  if (last.alertProblem) return "The last check for alerts didn't finish. Bearings will try again.";
+  if (last.alertProblem) return `The last check for alerts didn't finish. Bearings will try again.${last.alertDetail ? ` ${last.alertDetail}.` : ''}`;
   const when = last.at ? new Date(last.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : null;
   const n = alertCounts.added;
   return `On.${when ? ` Checked at ${when}.` : ''}${n ? ` Added ${n} purchase${n === 1 ? '' : 's'} from alerts since Bearings opened.` : ''}`;
