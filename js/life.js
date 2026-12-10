@@ -2,7 +2,11 @@
 // here (views/life.js draws it). Kept in one store, life, told apart by kind:
 //   about      { section, text }               one per section in ABOUT, written in your words
 //   framework  { type, name, meaning, inLife }  a belief, moral, ism or other way of seeing things
-// Plans at 5 years, 1 year and 1 month come next, built from these.
+//   plan       { horizon, title, done, period, parentId, frameworkIds, status, closedAt }
+//              horizon '5y' | '1y' | '1m'; period is the year it's reached by (5y), the year
+//              (1y) or the month (1m); status 'active' | 'done' | 'dropped'.
+// Tasks and money goals or planned expenses link to plans with planIds on their own records,
+// so a repeating task's next copies stay linked.
 
 // What you write about where you are now, each with a prompt.
 export const ABOUT = [
@@ -66,4 +70,123 @@ export function updatedWord(at, today) {
   if (key === today) return 'Updated today';
   const opts = { month: 'short', day: 'numeric', ...(key.slice(0, 4) === today.slice(0, 4) ? {} : { year: 'numeric' }) };
   return `Updated ${d.toLocaleDateString('en-US', opts)}`;
+}
+
+/* ---------- Plans ---------- */
+
+export const HORIZONS = [
+  { key: '5y', title: '5 years', one: '5-year plan', hint: 'Where you want your life to be in about five years.' },
+  { key: '1y', title: '1 year', one: '1-year plan', hint: 'What this year has to get done to head that way.' },
+  { key: '1m', title: '1 month', one: 'Monthly plan', hint: 'What this month has to get done for the year.' },
+];
+export const horizonOf = (key) => HORIZONS.find((h) => h.key === key) || HORIZONS[2];
+export const above = (key) => ({ '1y': '5y', '1m': '1y' })[key] || null;
+export const LIMITS_PLAN = { title: 100, done: 1500 };
+
+const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+const monthIndex = (m) => Number(m.slice(0, 4)) * 12 + Number(m.slice(5, 7)) - 1;
+const monthFrom = (i) => `${Math.floor(i / 12)}-${String((i % 12) + 1).padStart(2, '0')}`;
+export const monthName = (m) => `${MONTH_NAMES[Number(m.slice(5, 7)) - 1]} ${m.slice(0, 4)}`;
+
+// How a plan's time is said: "By 2031", "2027", "January 2027".
+export function periodLabel(plan) {
+  if (plan.horizon === '5y') return `By ${plan.period}`;
+  if (plan.horizon === '1y') return String(plan.period);
+  return monthName(plan.period);
+}
+
+// The times a new plan can be for, and the one picked to start with. In December the year
+// and the month ahead come first, since that's what's being planned.
+export function periodChoices(horizon, today) {
+  const year = Number(today.slice(0, 4));
+  const month = today.slice(0, 7);
+  const late = today.slice(5, 7) === '12';
+  if (horizon === '5y') {
+    const list = Array.from({ length: 10 }, (_, i) => String(year + i + 1));
+    return { list: list.map((v) => ({ value: v, label: `By ${v}` })), pick: String(year + 5) };
+  }
+  if (horizon === '1y') {
+    const list = [String(year), String(year + 1)];
+    return { list: list.map((v) => ({ value: v, label: v })), pick: late ? String(year + 1) : String(year) };
+  }
+  const list = [0, 1, 2, 3].map((n) => monthFrom(monthIndex(month) + n));
+  return { list: list.map((v) => ({ value: v, label: monthName(v) })), pick: month };
+}
+
+// Whether a plan's time is over: its month or year has passed (a 5-year plan's end year too).
+export function periodEnded(plan, today) {
+  if (plan.horizon === '1m') return plan.period < today.slice(0, 7);
+  return Number(plan.period) < Number(today.slice(0, 4));
+}
+
+// The same plan carried on: next month or year after its own, but never before now.
+export function carriedPeriod(plan, today) {
+  if (plan.horizon === '1m') {
+    const next = monthFrom(monthIndex(plan.period) + 1);
+    return next < today.slice(0, 7) ? today.slice(0, 7) : next;
+  }
+  return String(Math.max(Number(plan.period) + 1, Number(today.slice(0, 4))));
+}
+
+export const livePlans = (records) => records.filter((r) => !r.deleted && r.kind === 'plan');
+export const activePlans = (records) => livePlans(records).filter((p) => (p.status || 'active') === 'active');
+
+// Plans of one time span, soonest first, then oldest made first.
+export function plansAt(records, horizon) {
+  return activePlans(records).filter((p) => p.horizon === horizon)
+    .sort((a, b) => String(a.period).localeCompare(String(b.period)) || (a.createdAt || 0) - (b.createdAt || 0));
+}
+
+export function planError(p) {
+  if (!HORIZONS.some((h) => h.key === p.horizon)) return 'Pick how far ahead it is.';
+  if (!cleanName(p.title)) return 'Give the plan a name.';
+  if (!p.period) return 'Pick when it\'s for.';
+  return '';
+}
+
+// What needs a look: plans whose time is over, plans not built from a framework, and
+// frameworks no plan uses yet.
+export function planGaps(records, today) {
+  const active = activePlans(records);
+  const fws = records.filter((r) => !r.deleted && r.kind === 'framework');
+  const fwIds = new Set(fws.map((f) => f.id));
+  const used = new Set(active.flatMap((p) => p.frameworkIds || []));
+  return {
+    ended: active.filter((p) => periodEnded(p, today)),
+    noFramework: active.filter((p) => !(p.frameworkIds || []).some((id) => fwIds.has(id))),
+    unused: fws.filter((f) => !used.has(f.id)),
+  };
+}
+
+// The active plans built on a framework.
+export const plansOnFramework = (records, fwId) => activePlans(records).filter((p) => (p.frameworkIds || []).includes(fwId));
+
+// How a plan's linked tasks are going. A repeating task is one series (its copies share the
+// title and repeat): how many were checked off this month, and whether one is still open.
+// `tasks` are all task records; `month` is YYYY-MM.
+export function taskProgress(planId, tasks, month, isRepeating) {
+  const groups = new Map();
+  for (const t of tasks) {
+    if (t.deleted || !(t.planIds || []).includes(planId)) continue;
+    const repeating = isRepeating(t);
+    const key = repeating ? `r|${t.title}` : `t|${t.id}`;
+    const g = groups.get(key) || { title: t.title, repeating, doneThisMonth: 0, open: false, done: false };
+    if (t.doneAt) {
+      const d = new Date(t.doneAt);
+      const m = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+      if (m === month) g.doneThisMonth++;
+      g.done = true;
+    } else g.open = true;
+    groups.set(key, g);
+  }
+  // A one-time task is done once checked off; a series only counts what's done.
+  return [...groups.values()].sort((a, b) => Number(b.repeating) - Number(a.repeating) || a.title.localeCompare(b.title));
+}
+
+// A task or money record with a plan added to, or taken off, its links.
+export function withPlan(rec, planId, on) {
+  const ids = new Set(rec.planIds || []);
+  if (on) ids.add(planId);
+  else ids.delete(planId);
+  return { ...rec, planIds: [...ids] };
 }

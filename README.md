@@ -121,8 +121,14 @@ from. **About me** has four short write-ups (where I am now, strengths, struggle
 most right now), each showing when it was last updated. **Frameworks** are your beliefs, morals,
 the isms you align with and other perspectives, each with what it means to you and how it shows
 up in your life. They're kept in the `life` store, encrypted and synced like everything else;
-`js/life.js` has the sections, kinds and checks, `js/views/life.js` the screen. Plans at
-5 years, 1 year and 1 month come next, linked to what already exists.
+`js/life.js` has the sections, kinds and checks, `js/views/life.js` the screen.
+
+**My plans** sit at 5 years, 1 year and 1 month. Each one says what done looks like, which
+bigger plan it serves and which frameworks it's built from, and links the tasks and money
+goals that carry it out, with how they're going (a repeating task counts how many times it
+was done this month, and stays linked as it repeats). Bearings points out plans whose month
+or year is over (mark done, carry on or drop), plans not built from a framework, and
+frameworks no plan uses yet.
 
 ## How your data is protected
 

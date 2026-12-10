@@ -32,7 +32,7 @@ import {
 } from './gcal.js';
 import { parseAlert, bankOf, filterSearch, unentity, reconcile, alreadyThere } from './alerts.js';
 import { senderName, gmailLabelLink, cleanLabel, unreadText } from './school.js';
-import { cleanText, cleanName, aboutBySection, frameworkGroups, frameworkError, updatedWord } from './life.js';
+import { cleanText, cleanName, aboutBySection, frameworkGroups, frameworkError, updatedWord, periodLabel, periodChoices, periodEnded, carriedPeriod, plansAt, planError, planGaps, taskProgress, withPlan } from './life.js';
 import { moneyPicture, checkPurchase, fitsOn, findPay, suggestWeekly } from './afford.js';
 
 const results = [];
@@ -820,6 +820,49 @@ async function sendToLive(route, body) {
   eq('a framework needs a name and a meaning', [frameworkError({ name: ' ', meaning: 'x' }) !== '', frameworkError({ name: 'x', meaning: '' }) !== '', frameworkError({ name: 'x', meaning: 'y' })], [true, true, '']);
   const at = new Date(2026, 11, 10, 15).getTime();
   eq('updated dates in words', [updatedWord(at, '2026-12-10'), updatedWord(at, '2026-12-12'), updatedWord(at, '2027-01-02'), updatedWord(null, '2026-12-10')], ['Updated today', 'Updated Dec 10', 'Updated Dec 10, 2026', '']);
+}
+
+// Plans at 5 years, 1 year and 1 month
+{
+  eq('plan times in words', [periodLabel({ horizon: '5y', period: '2031' }), periodLabel({ horizon: '1y', period: '2027' }), periodLabel({ horizon: '1m', period: '2027-01' })], ['By 2031', '2027', 'January 2027']);
+  const m = periodChoices('1m', '2026-12-10');
+  const y = periodChoices('1y', '2026-12-10');
+  const y2 = periodChoices('1y', '2027-03-01');
+  eq('time choices: months from now, next year first in December', [m.list.map((o) => o.value), m.pick, y.pick, y2.pick, periodChoices('5y', '2026-12-10').pick], [['2026-12', '2027-01', '2027-02', '2027-03'], '2026-12', '2027', '2027', '2031']);
+  eq('a plan\'s time is over once its month or year has passed', [
+    periodEnded({ horizon: '1m', period: '2026-11' }, '2026-12-01'), periodEnded({ horizon: '1m', period: '2026-12' }, '2026-12-31'),
+    periodEnded({ horizon: '1y', period: '2026' }, '2027-01-01'), periodEnded({ horizon: '5y', period: '2031' }, '2031-12-31'),
+  ], [true, false, true, false]);
+  eq('carrying a plan on moves it to the next month or year, never before now', [
+    carriedPeriod({ horizon: '1m', period: '2026-12' }, '2027-01-02'), carriedPeriod({ horizon: '1m', period: '2026-09' }, '2027-01-02'),
+    carriedPeriod({ horizon: '1y', period: '2026' }, '2027-01-02'), carriedPeriod({ horizon: '5y', period: '2026' }, '2028-01-02'),
+  ], ['2027-01', '2027-01', '2027', '2028']);
+  const recs = [
+    { id: 'f1', kind: 'framework', name: 'Freedom' }, { id: 'f2', kind: 'framework', name: 'Stoicism' }, { id: 'f3', kind: 'framework', name: 'Gone', deleted: true },
+    { id: 'a', kind: 'plan', horizon: '1m', title: 'Jan', period: '2027-01', frameworkIds: ['f1'], createdAt: 2 },
+    { id: 'b', kind: 'plan', horizon: '1m', title: 'Dec', period: '2026-12', frameworkIds: ['f3'], createdAt: 3 },
+    { id: 'c', kind: 'plan', horizon: '1m', title: 'Nov', period: '2026-11', frameworkIds: ['f1'], createdAt: 1 },
+    { id: 'd', kind: 'plan', horizon: '1m', title: 'Old', period: '2026-10', status: 'done' },
+    { id: 'e', kind: 'plan', horizon: '1y', title: 'Year', period: '2027', deleted: true },
+  ];
+  eq('active plans of one span, soonest first', plansAt(recs, '1m').map((p) => p.id), ['c', 'b', 'a']);
+  const gaps = planGaps(recs, '2026-12-10');
+  eq('gaps: time over, no live framework, unused frameworks', [gaps.ended.map((p) => p.id), gaps.noFramework.map((p) => p.id), gaps.unused.map((f) => f.id)], [['c'], ['b'], ['f2']]);
+  eq('a plan needs a span, a name and a time', [planError({ horizon: 'x', title: 'a', period: '1' }) !== '', planError({ horizon: '1y', title: ' ', period: '2027' }) !== '', planError({ horizon: '1y', title: 'a', period: '' }) !== '', planError({ horizon: '1y', title: 'a', period: '2027' })], [true, true, true, '']);
+  const dec = (d) => new Date(2026, 11, d, 12).getTime();
+  const tasks = [
+    { id: 't1', title: 'Workout', repeat: { unit: 'day', every: 1 }, planIds: ['p'], doneAt: dec(8) },
+    { id: 't2', title: 'Workout', repeat: { unit: 'day', every: 1 }, planIds: ['p'], doneAt: dec(9) },
+    { id: 't0', title: 'Workout', repeat: { unit: 'day', every: 1 }, planIds: ['p'], doneAt: new Date(2026, 10, 30, 12).getTime() },
+    { id: 't3', title: 'Workout', repeat: { unit: 'day', every: 1 }, planIds: ['p'], doneAt: null },
+    { id: 't4', title: 'Sign the lease', planIds: ['p'], doneAt: dec(5) },
+    { id: 't5', title: 'Boxes', planIds: ['p'], doneAt: null },
+    { id: 't6', title: 'Other', planIds: ['q'], doneAt: null },
+    { id: 't7', title: 'Gone', planIds: ['p'], deleted: true },
+  ];
+  const prog = taskProgress('p', tasks, '2026-12', (t) => !!t.repeat);
+  eq('task progress: a repeating series counts this month, one-time tasks done or not', prog.map((g) => [g.title, g.repeating, g.doneThisMonth, g.done && !g.open]), [['Workout', true, 2, false], ['Boxes', false, 0, false], ['Sign the lease', false, 1, true]]);
+  eq('linking and unlinking a plan keeps other links', [withPlan({ planIds: ['q'] }, 'p', true).planIds, withPlan({ planIds: ['q', 'p'] }, 'p', false).planIds, withPlan({}, 'p', true).planIds], [['q', 'p'], ['q'], ['p']]);
 }
 
 // School email

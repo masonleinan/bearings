@@ -11,7 +11,7 @@ import secrets
 import threading
 import time
 
-STORES = {"categories", "tasks", "events", "settings", "accounts", "transactions", "moneyCats", "moneyRules", "moneyPlans"}
+STORES = {"categories", "tasks", "events", "settings", "accounts", "transactions", "moneyCats", "moneyRules", "moneyPlans", "life"}
 PAGE = 500
 MAX_PUSH = 500
 LINK_MINUTES = 10
