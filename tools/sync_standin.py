@@ -26,7 +26,7 @@ MAX_REMINDERS = 500
 MAX_DEVICES = 10
 # A valid P-256 public key (the example in RFC 8291), so browsers accept it to subscribe.
 STANDIN_KEY = "BP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A8"
-NOTIFY_ROUTES = ("notify/key", "notify/on", "notify/off", "notify/plan", "notify/test")
+NOTIFY_ROUTES = ("notify/key", "notify/on", "notify/off", "notify/plan", "notify/test", "notify/status")
 B64 = re.compile(r"^[A-Za-z0-9+/_-]+={0,2}$")
 
 
@@ -160,6 +160,8 @@ class SyncStandIn:
                 return 409, {"error": "too-many"}
             subs[device] = {"endpoint": sub["endpoint"], "p256dh": sub["p256dh"], "auth": sub["auth"], "at": now}
             return 200, {"ok": True}
+        if route == "notify/status":
+            return 200, {"on": device in subs, "last": None}
         if route == "notify/off":
             subs.pop(device, None)
             return 200, {"ok": True}

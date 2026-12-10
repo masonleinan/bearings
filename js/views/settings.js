@@ -77,6 +77,19 @@ function notifyBlock() {
       : 'On, but this browser has stopped allowing notifications from Bearings. Allow them again in the browser\'s site settings.';
   } else if (n.permission === 'denied') note = 'Blocked in this browser. Allow notifications for Bearings in the browser\'s site settings, then turn them on here.';
   else note = n.anyOn ? 'Off on this device. They\'re on for another of your devices.' : 'Off.';
+  let last = '';
+  if (n.on) {
+    notify.checkDelivery();
+    const d = n.delivery;
+    if (d && !d.on) last = '<p class="set-note is-warn">Your sync server doesn\'t have this device\'s notification address. Turn notifications off here, then on again.</p>';
+    else if (d?.last) {
+      const t = new Date(d.last.at);
+      const when = `${fmtLong(toKey(t))} at ${t.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`;
+      last = d.last.result === 'ok'
+        ? `<p class="hint" id="notify-last">Last one to this device: accepted by ${esc(d.last.host)}, ${esc(when)}.</p>`
+        : `<p class="set-note is-warn" id="notify-last">Last one to this device didn't go through (${esc(when)}): ${esc(d.last.host)} answered ${esc(String(d.last.status))}${d.last.reason ? ` ${esc(d.last.reason)}` : ''}.</p>`;
+    }
+  }
   if (n.supported && !n.needsHomeScreen && n.syncOn) {
     control = n.on
       ? `${row('Send a test', 'Sends one notification to this device through your sync server, to check the whole path.',
@@ -91,6 +104,7 @@ function notifyBlock() {
   return `<section class="block">
       <h2>Notifications</h2>
       <p class="set-note ${n.problem || (n.on && n.permission !== 'granted') ? 'is-warn' : ''}" id="notify-state">${esc(n.problem || note)}</p>
+      ${last}
       ${control ? `<ul class="set-list">${control}</ul>` : ''}
       <fieldset class="notify-kinds"><legend>What sends a notification</legend>${choices}</fieldset>
       <p class="hint">Notifications are a short nudge with no details, such as "A bill is due tomorrow", since they show on a locked screen. Your sync server keeps only when each one is due; the words are sealed so it can't read them. Bearings works out the next 14 days of reminders whenever it's open.</p>
@@ -514,7 +528,7 @@ onAction('set-notify-test', async (el) => {
   el.disabled = true;
   try {
     await notify.sendTest();
-    toast('Sent. It should show in a few seconds.');
+    toast('Sent. It should show in a few seconds; Settings then says how it went.');
   } catch (err) {
     toast(errorText(err));
   } finally {

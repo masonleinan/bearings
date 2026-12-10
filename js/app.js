@@ -180,7 +180,7 @@ let syncText = '';
 const redrawSettings = () => {
   if (routeName() !== 'settings' || gate.active() || dlg.open) return;
   const n = notify.status();
-  const text = `${sync.describe()}|${google.describe()}|${google.describeAlerts()}|${google.describeSchool()}|${n.on}|${n.problem}`;
+  const text = `${sync.describe()}|${google.describe()}|${google.describeAlerts()}|${google.describeSchool()}|${n.on}|${n.problem}|${JSON.stringify(n.delivery)}`;
   if (text === syncText) return;
   syncText = text;
   const a = document.activeElement;

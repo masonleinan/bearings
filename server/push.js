@@ -134,13 +134,14 @@ export async function decryptAs(uaPrivateRaw, sub, message) {
 
 /* ---------- Sending ---------- */
 
-// Returns 'ok', 'gone' (the browser turned notifications off; forget this address) or 'failed'.
+// Returns { result, status, reason }: result is 'ok', 'gone' (the browser turned notifications
+// off; forget this address) or 'failed'; status and reason are what the push service said.
 export async function sendPush(sub, payload, keys, contact, fetcher = fetch) {
   let body;
   try {
     body = await encryptFor(sub, payload);
   } catch {
-    return 'gone';
+    return { result: 'gone', status: 0, reason: 'bad-subscription' };
   }
   try {
     const res = await fetcher(sub.endpoint, {
@@ -154,10 +155,18 @@ export async function sendPush(sub, payload, keys, contact, fetcher = fetch) {
       },
       body,
     });
-    if (res.status === 404 || res.status === 410) return 'gone';
-    return res.ok ? 'ok' : 'failed';
-  } catch {
-    return 'failed';
+    let reason = '';
+    if (!res.ok) {
+      try {
+        reason = (await res.text()).slice(0, 200);
+      } catch {
+        // No words came back.
+      }
+    }
+    const result = res.status === 404 || res.status === 410 ? 'gone' : res.ok ? 'ok' : 'failed';
+    return { result, status: res.status, reason };
+  } catch (err) {
+    return { result: 'failed', status: 0, reason: String(err?.message || err).slice(0, 200) };
   }
 }
 

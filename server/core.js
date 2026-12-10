@@ -25,6 +25,7 @@
 //   off          { token, device }              -> { ok }
 //   plan         { token, items }               -> { ok, count }        the reminders to send, replacing the last list
 //   test         { token, device, iv, ct }      -> { ok }               one reminder to this device, now
+//   status       { token, device }              -> { on, last }         whether this device is on, and how the last send went
 //
 // A reminder is { id, at, iv, ct }: when to send it, and its words, sealed with a key the
 // devices share and the server doesn't have. The server sees when reminders go out, not what they say.
@@ -41,7 +42,7 @@ export const MAX_REMINDERS = 500;
 export const MAX_DEVICES = 10;
 export const LATE_LIMIT = 60 * 60000; // a reminder more than an hour late isn't sent
 const KEEP_SENT = 2 * 86400000; // how long a sent reminder's id is remembered, so it isn't sent twice
-const NOTIFY_META = ['vapid', 'subs', 'plan', 'queue', 'sent'];
+const NOTIFY_META = ['vapid', 'subs', 'plan', 'queue', 'sent', 'results'];
 
 const B64 = /^[A-Za-z0-9+/_-]+={0,2}$/;
 const isText = (v, max) => typeof v === 'string' && v.length > 0 && v.length <= max;
@@ -145,7 +146,7 @@ export async function handle(request, db, now = Date.now()) {
 
 /* ---------- Notifications ---------- */
 
-const NOTIFY_ROUTES = ['notify/key', 'notify/on', 'notify/off', 'notify/plan', 'notify/test'];
+const NOTIFY_ROUTES = ['notify/key', 'notify/on', 'notify/off', 'notify/plan', 'notify/test', 'notify/status'];
 const readJson = (db, k, empty) => {
   const raw = db.getMeta(k);
   return raw ? JSON.parse(raw) : empty;
@@ -179,6 +180,10 @@ async function notifyRoute(route, body, db, now) {
     subs[body.device] = { endpoint: sub.endpoint, p256dh: sub.p256dh, auth: sub.auth, at: now };
     writeJson(db, 'subs', subs);
     return answer(200, { ok: true });
+  }
+  if (route === 'notify/status') {
+    const last = readJson(db, 'results', {})[body.device] || null;
+    return answer(200, { on: !!subs[body.device], last });
   }
   if (route === 'notify/off') {
     delete subs[body.device];
@@ -225,20 +230,24 @@ export function takeDue(db, now) {
 }
 
 // Sends what takeDue gave. Addresses the push service says are gone are forgotten.
-// send(sub, payload) -> 'ok' | 'gone' | 'failed'; by default a real Web Push.
-export async function deliver(db, { due, subs }, send) {
+// The last answer from each device's push service is kept, so Settings can say what went wrong.
+// send(sub, payload) -> { result: 'ok' | 'gone' | 'failed', status, reason }; by default a real Web Push.
+export async function deliver(db, { due, subs }, send, now = Date.now()) {
   const gone = new Set();
+  const results = {};
   let ok = 0;
   for (const m of due) {
     const payload = JSON.stringify({ id: m.id, iv: m.iv, ct: m.ct });
     for (const [device, sub] of Object.entries(subs)) {
       if (m.to && m.to !== device) continue;
       if (gone.has(device)) continue;
-      const result = await send(sub, payload);
-      if (result === 'gone') gone.add(device);
-      if (result === 'ok') ok++;
+      const r = await send(sub, payload);
+      results[device] = { at: now, result: r.result, status: r.status ?? 0, reason: r.reason || '', host: new URL(sub.endpoint).host };
+      if (r.result === 'gone') gone.add(device);
+      if (r.result === 'ok') ok++;
     }
   }
+  if (Object.keys(results).length) writeJson(db, 'results', { ...readJson(db, 'results', {}), ...results });
   if (gone.size) {
     const now = readJson(db, 'subs', {});
     for (const d of gone) if (now[d]?.endpoint === subs[d].endpoint) delete now[d];
@@ -250,7 +259,7 @@ export async function deliver(db, { due, subs }, send) {
 // A real Web Push, signed with the server's own key.
 export const webPush = (db, contact, fetcher) => {
   const keys = readJson(db, 'vapid', null);
-  return (sub, payload) => (keys ? sendPush(sub, payload, keys, contact, fetcher) : Promise.resolve('failed'));
+  return (sub, payload) => (keys ? sendPush(sub, payload, keys, contact, fetcher) : Promise.resolve({ result: 'failed', status: 0, reason: 'no-server-key' }));
 };
 
 // Only one code is waiting at a time, and it's gone after it's used, after 10 minutes,

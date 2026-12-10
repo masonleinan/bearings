@@ -185,6 +185,8 @@ let here = { on: false, device: null };
 let lastSent = '';
 let timer = null;
 let problem = null;
+let delivery = null; // { on, last } from the server, for this device
+let checkedAt = 0;
 
 const listeners = new Set();
 export const subscribe = (fn) => listeners.add(fn);
@@ -205,6 +207,7 @@ export function status() {
     anyOn: !!state.settings.notifyOn,
     syncOn: sync.status().on,
     problem,
+    delivery,
   };
 }
 
@@ -304,9 +307,28 @@ export async function turnOffHere() {
 }
 
 // One notification to this device, now, through the server: the whole path, end to end.
+// Then asks the server how its push service answered.
 export async function sendTest() {
   if (!here.on) throw new Problem('Turn on notifications on this device first.');
   await sync.serverCall('notify/test', { device: here.device, ...(await seal(state.settings.notifyKey, 'test')) });
+  setTimeout(() => checkDelivery(true), 6000);
+}
+
+// How the last notification to this device went, from the server. At most every 30 seconds
+// unless asked right after a test.
+export async function checkDelivery(now = false) {
+  if (!here.on || !sync.status().on || getStatus() !== 'open') return;
+  if (!now && Date.now() - checkedAt < 30000) return;
+  checkedAt = Date.now();
+  try {
+    const next = await sync.serverCall('notify/status', { device: here.device });
+    if (JSON.stringify(next) !== JSON.stringify(delivery)) {
+      delivery = next;
+      tell();
+    }
+  } catch {
+    // Settings says so when sync can't reach the server.
+  }
 }
 
 export async function setKinds(patch) {

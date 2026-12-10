@@ -996,9 +996,12 @@ async function notifyServerChecks() {
   const first = takeDue(db, T + 60000);
   eq('notify: due ones go, too-late ones are dropped quietly', first.due.map((m) => m.id), ['a']);
   const got = [];
-  const fake = (gone) => async (s, payload) => { got.push([s.endpoint.slice(-4), JSON.parse(payload).id]); return s.endpoint.endsWith(gone) ? 'gone' : 'ok'; };
+  const fake = (gone) => async (s, payload) => { got.push([s.endpoint.slice(-4), JSON.parse(payload).id]); return s.endpoint.endsWith(gone) ? { result: 'gone', status: 410, reason: 'Unregistered' } : { result: 'ok', status: 201 }; };
   const res = await deliver(db, first, fake('dev2'));
   eq('notify: sent to each device; a gone address is forgotten', [got, res], [[['dev1', 'a'], ['dev2', 'a']], { ok: 1, gone: 1 }]);
+  const st1 = (await send('notify/status', { token: A, device: 'd1' })).body;
+  const { at: _at, ...st2 } = (await send('notify/status', { token: A, device: 'd2' })).body.last;
+  eq('notify: how the last send went is kept per device', [st1.on, st1.last.status, st2], [true, 201, { result: 'gone', status: 410, reason: 'Unregistered', host: 'fcm.googleapis.com' }]);
   eq('notify: sent once, even when the same list comes again', [(await send('notify/plan', { token: A, items })).body.ok, takeDue(db, T + 60000).due], [true, []]);
   eq('notify: next is the one after', nextDue(db), T + 120000);
   eq('notify: a test needs this device on', (await send('notify/test', { token: A, device: 'd2', ...box })).body.error, 'not-on');
