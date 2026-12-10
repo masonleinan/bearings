@@ -18,7 +18,8 @@ Adding `?live` to a local address uses the real sync server instead of the stand
 Money reads the files banks let you download: CSV, and Quicken or OFX (`.qfx`, `.ofx`,
 `.qbo`). There's no bank connection, so it costs nothing and no one else holds a login.
 The file is read on the device and only each transaction's date, amount and description
-are kept; account numbers aren't stored. For a CSV you match its columns once, and Bearings
+are kept; account numbers aren't stored. A number of 6 or more digits inside a description
+(banks sometimes include one) keeps only its last 4. For a CSV you match its columns once, and Bearings
 remembers them for that bank's files. Transactions can also be added by hand.
 
 Downloads that overlap don't make duplicates. Each transaction gets an id made from what it
@@ -63,6 +64,8 @@ planned expense (made up over its remaining months). Nothing changes until you p
   your passphrase (PBKDF2-SHA-256, 600,000 rounds, random salt), your recovery key
   (160 random bits, shown once), and optionally a passkey on the device
   (Face ID, Touch ID or Windows Hello, through the WebAuthn PRF extension).
+- A passphrase needs at least 12 characters, and easy ones (repeats, keyboard or alphabet runs,
+  numbers alone, common passwords) are turned away, since a backup file can be guessed at offline.
 - The key lives only in memory while Bearings is unlocked. Locking, closing the app,
   or going unused for the chosen time clears it.
 - Backups are the same encrypted records and wrapped keys, so a backup file is as

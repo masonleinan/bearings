@@ -169,12 +169,21 @@ export function csvItems(rows, start, map) {
     }
     if (map.flip) amount = -amount;
     const balance = map.balance >= 0 ? parseMoney(cell(r, map.balance)) : null;
-    items.push({ date, amount, description: tidy(cell(r, map.desc)), balance, row: n });
+    items.push({ date, amount, description: tidyDesc(cell(r, map.desc)), balance, row: n });
   }
   return { items, problems };
 }
 
 const tidy = (s) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, 200);
+
+// Banks sometimes put an account or card number in a description ("TRANSFER TO CHK 1234567890").
+// Any run of 6 or more digits, even split by spaces or dashes, keeps only its last 4.
+export const maskNumbers = (text) =>
+  String(text).replace(/\d+(?:[ -]\d+)*/g, (run) => {
+    const digits = run.replace(/\D/g, '');
+    return digits.length >= 6 ? `\u2026${digits.slice(-4)}` : run;
+  });
+const tidyDesc = (s) => tidy(maskNumbers(tidy(s)));
 
 /* ---------- OFX, QFX and QBO files ---------- */
 
@@ -208,7 +217,7 @@ export function readOfx(text) {
     const items = blocks(b, 'STMTTRN').map((t) => {
       const name = tidy(leaf(t, 'NAME') || leaf(t, 'PAYEE'));
       const memo = tidy(leaf(t, 'MEMO'));
-      const description = tidy(!name ? memo : memo && !name.toLowerCase().includes(memo.toLowerCase()) ? `${name} ${memo}` : name);
+      const description = tidyDesc(!name ? memo : memo && !name.toLowerCase().includes(memo.toLowerCase()) ? `${name} ${memo}` : name);
       return { date: parseDate(leaf(t, 'DTPOSTED')), amount: parseMoney(leaf(t, 'TRNAMT')), description, fitid: leaf(t, 'FITID') };
     });
     const bal = blocks(b, 'LEDGERBAL')[0] || blocks(b, 'AVAILBAL')[0] || '';

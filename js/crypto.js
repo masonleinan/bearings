@@ -29,6 +29,29 @@ export function fromB64(s) {
   return out;
 }
 
+/* ---------- Passphrases ---------- */
+
+// Passphrases people often pick. A backup file can be guessed at offline, as fast as a computer
+// can go, so these and other easy patterns are turned away when a passphrase is set.
+const COMMON = ['password', 'passphrase', 'passcode', 'qwerty', 'qwertyuiop', 'asdfghjkl', 'zxcvbnm', 'letmein',
+  'iloveyou', 'welcome', 'admin', 'bearings', 'monkey', 'dragon', 'football', 'baseball', 'basketball', 'soccer',
+  'sunshine', 'princess', 'shadow', 'superman', 'batman', 'master', 'trustno', 'secret', 'changeme', 'abc', 'test'];
+const RUNS = ['abcdefghijklmnopqrstuvwxyz', '01234567890', 'qwertyuiopasdfghjklzxcvbnm'];
+
+// Why a passphrase is easy to guess, or '' when it isn't.
+export function weakPassphrase(text) {
+  const p = String(text).normalize('NFKC').toLowerCase();
+  if (new Set(p).size < 5) return 'It uses too few different characters.';
+  if (/^\d+$/.test(p.replace(/[\s\-./]/g, ''))) return "Numbers alone are easy to guess.";
+  if (/^(.{1,6})\1+.{0,3}$/.test(p)) return 'It repeats itself.';
+  const bare = p.replace(/[^a-z0-9]/g, '');
+  const runOf = (str) => RUNS.some((r) => r.includes(str) || [...r].reverse().join('').includes(str));
+  if (bare.length >= 6 && runOf(bare)) return 'It follows the keyboard or the alphabet.';
+  const letters = p.replace(/[^a-z]+/g, ' ').trim().split(' ').filter(Boolean);
+  if (letters.length && letters.every((w) => COMMON.includes(w) || w.length < 3 || runOf(w))) return "It's built from a very common passphrase.";
+  return '';
+}
+
 /* ---------- Keys ---------- */
 
 export const newMasterKey = () =>

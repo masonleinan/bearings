@@ -5,7 +5,7 @@ import {
   getStatus, deviceUnlockOn, setUp, unlockWithPassphrase, unlockWithRecovery, unlockWithDevice,
   turnOnDeviceUnlock, resetPassphrase, readBackup, restoreBackup,
 } from '../store.js';
-import { deviceName, deviceUnlockPossible } from '../crypto.js';
+import { deviceName, deviceUnlockPossible, weakPassphrase } from '../crypto.js';
 import { esc, onAction, rerender, toast, saveFile, readFile, errorText, busy, setError } from '../ui.js';
 import { icon } from '../icons.js';
 import { fmtLong, toKey } from '../dates.js';
@@ -182,6 +182,8 @@ export function newPassphraseError(form, first = 'gate-pass', second = 'gate-pas
   const a = form.elements[first].value;
   const b = form.elements[second].value;
   if (a.length < MIN_PASSPHRASE) return `Use at least ${MIN_PASSPHRASE} characters.`;
+  const weak = weakPassphrase(a);
+  if (weak) return `That's easy to guess: ${weak.charAt(0).toLowerCase()}${weak.slice(1)} Try a few unrelated words.`;
   if (a !== b) return "The two passphrases don't match.";
   return '';
 }

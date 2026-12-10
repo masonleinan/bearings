@@ -16,7 +16,7 @@ import { handle, MemoryDb, PAGE, LINK_TRIES } from '../server/core.js';
 import { LIVE_SYNC_URL } from './config.js';
 import {
   parseMoney, fmtMoney, fmtSigned, parseDate, readCsv, findHeader, guessColumns, guessFromRows, csvItems, isOfx, readOfx,
-  idTexts, planImport, csvBalance, dateSpan,
+  idTexts, planImport, csvBalance, dateSpan, maskNumbers,
 } from './money.js';
 import {
   INCOME, TRANSFER, STARTERS, moneyCategories, budgetFor, sortKey, bestRule, looksLikeTransfer, guessOtherAccount,
@@ -403,6 +403,23 @@ eq('planned expense reminded, and paid once its task is checked off', [
   remind([car], [], [], '2026-12-09')[0], remind([car], [], [task({ reminderKey: 'plan|c1', doneAt: 5 })], '2026-12-09')],
   [[['plan|c1', 'Pay Car registration', '2026-12-11']], [[], ['plan|c1']]]);
 eq('set aside this month adds planned and goals', setAsideTotal([reg, { ...g('a', 'sav'), by: '2027-05-31' }], () => 40000, '2026-12-09'), 1000 + 10000);
+
+// Account numbers in descriptions
+eq('long numbers keep only their last 4', [
+  maskNumbers('ONLINE TRANSFER TO CHK 1234567890'), maskNumbers('CARD 4111 1111 1111 1234 PURCHASE'), maskNumbers('REF 12-3456-789'),
+  maskNumbers('NETFLIX.COM 12/05'), maskNumbers('STORE #04512 BOISE ID'), maskNumbers('AMAZON MKTPL*X12345'),
+], ['ONLINE TRANSFER TO CHK …7890', 'CARD …1234 PURCHASE', 'REF …6789', 'NETFLIX.COM 12/05', 'STORE #04512 BOISE ID', 'AMAZON MKTPL*X12345']);
+eq('imported descriptions are masked', [
+  csvItems(readCsv('Date,Description,Amount\n12/01/2026,XFER TO SAV 0098765432,-50.00\n'), 1, { date: 0, desc: 1, amount: 2, balance: -1 }).items[0]?.description,
+  readOfx('<OFX><STMTRS><STMTTRN><DTPOSTED>20261201<TRNAMT>-5.00<NAME>ACH 123456789012<MEMO>Payment</STMTTRN></STMTRS></OFX>')[0].items[0].description,
+], ['XFER TO SAV …5432', 'ACH …9012 Payment']);
+
+// Easy passphrases
+const weak = ['aaaaaaaaaaaa', 'abababababab', 'password1234', 'Password!2024', 'qwertyuiop12', 'abcdefghijkl', '123456789012',
+  '1990-04-12 5551', 'letmein letmein', 'bearings2026!'];
+const strong = ['correct horse battery staple', 'maple kettle orbit 42', 'mydogspot2024', 'Tuesday rain on tin roofs'];
+eq('easy passphrases are turned away', weak.filter((p) => !cx.weakPassphrase(p)), []);
+eq('good passphrases are fine', strong.filter((p) => cx.weakPassphrase(p)), []);
 
 // Planned expenses: weekly, and taking from one
 const wk = { kind: 'planned', amount: 10000, weekly: 2500, start: '2026-12-28', date: '2027-01-18', from: '2026-12' };

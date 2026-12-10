@@ -1,7 +1,7 @@
 // Keeps a copy of Bearings so it opens without a connection.
 // Always tries the network first, so updates show up as soon as you're online.
 
-const CACHE = 'bearings-v12';
+const CACHE = 'bearings-v13';
 const SHELL = [
   './', 'index.html', 'styles.css', 'manifest.webmanifest',
   'icon.svg', 'apple-touch-icon.png', 'icon-192.png', 'icon-512.png',
