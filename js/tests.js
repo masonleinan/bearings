@@ -22,6 +22,10 @@ import {
   INCOME, TRANSFER, STARTERS, moneyCategories, budgetFor, sortKey, bestRule, looksLikeTransfer, guessOtherAccount,
   autoSort, monthSummary, currentBalance,
 } from './budget.js';
+import {
+  billKey, keyMatches, billDates, billCycle, findBills, plannedMonths, plannedFor, goalShares, goalSaved, goalMonthly,
+  reminders, setAsideTotal,
+} from './plans.js';
 
 const results = [];
 function eq(name, actual, expected) {
@@ -335,6 +339,69 @@ eq('a typed balance counts same-day ones added after it', [
   currentBalance(brBal, [tx('x', 'br', '2026-12-04', 1000, 'pay', { createdAt: 200 })]).amount,
   currentBalance(brBal, [tx('x', 'br', '2026-12-04', 1000, 'pay', { createdAt: 50 })]).amount], [9340, 8340]);
 eq('suggested ids say nothing', STARTERS.every((c) => /^mc-\d+$/.test(c.id)), true);
+
+// Bills: matching payments and due dates
+eq('bill key leaves out month names', billKey('VERIZON WIRELESS PAYMENT DEC 2026'), 'verizon wireless payment');
+eq('a payment matches when it starts with all the bill\'s words', [
+  keyMatches('verizon', 'VERIZON WIRELESS #123'), keyMatches('paypal inst xfer netflix', 'PAYPAL INST XFER SPOTIFY'),
+  keyMatches('', 'VERIZON'), keyMatches('verizon wireless', 'VERIZON')], [true, false, false, false]);
+const bill = (over = {}) => ({ id: 'b1', kind: 'bill', name: 'Phone', amount: 4500, varies: false, repeat: { unit: 'month', every: 1 }, from: '2026-10-15', key: 'verizon', ...over });
+eq('bill on the 31st lands on shorter months\' last day', billDates(bill({ from: '2026-10-31' }), '2026-11-01', '2026-12-31'), ['2026-11-30', '2026-12-31']);
+const phoneTx = [tx('p1', 'chk', '2026-10-15', -4500, 'VERIZON WIRELESS'), tx('p2', 'chk', '2026-11-14', -4600, 'VERIZON WIRELESS')];
+const cyc = billCycle(bill(), phoneTx, new Set(), '2026-12-09');
+eq('paid a day early counts for that due date', [cyc.occ.map((o) => [o.date, o.paid?.id ?? null]), cyc.next, cyc.late],
+  [[['2026-11-15', 'p2'], ['2026-12-15', null], ['2027-01-15', null]], '2026-12-15', false]);
+eq('paid early, the next one is a month on', billCycle(bill({ from: '2026-12-11' }), [tx('p5', 'chk', '2026-12-08', -4500, 'VERIZON')], new Set(), '2026-12-09').next, '2027-01-11');
+eq('a payment far off the amount doesn\'t count, unless it varies', [
+  billCycle(bill(), [...phoneTx, tx('p3', 'chk', '2026-12-14', -9000, 'VERIZON')], new Set(), '2026-12-16').next,
+  billCycle(bill({ varies: true }), [...phoneTx, tx('p3', 'chk', '2026-12-14', -9000, 'VERIZON')], new Set(), '2026-12-16').next], ['2026-12-15', '2027-01-15']);
+eq('not seen paid after its date', billCycle(bill(), phoneTx, new Set(), '2026-12-20').late, true);
+eq('checked off by hand counts as paid', billCycle(bill(), phoneTx, new Set(['2026-12-15']), '2026-12-20').next, '2027-01-15');
+eq('an unpaid one is let go a period after', billCycle(bill(), [], new Set(), '2027-02-20').occ[0].date, '2027-01-15');
+
+// Bills: spotting them
+const monthly = (id, desc, amounts, dates, more = {}) => dates.map((d, i) => tx(`${id}${i}`, 'chk', d, -amounts[i % amounts.length], desc, more));
+const spotTx = [
+  ...monthly('n', 'NETFLIX.COM 866-579', [1599], ['2026-09-12', '2026-10-12', '2026-11-12']),
+  ...monthly('g', 'GROCERY OUTLET #123', [4200, 3800], ['2026-11-01', '2026-11-08', '2026-11-15', '2026-11-22', '2026-12-01']),
+  ...monthly('s', 'TRANSFER TO SAVINGS', [10000], ['2026-10-01', '2026-11-01', '2026-12-01'], { categoryId: TRANSFER }),
+  ...monthly('o', 'OLD GYM', [3000], ['2026-07-01', '2026-08-01', '2026-09-01']),
+  ...monthly('w', 'WILD SWINGS', [1000, 5000], ['2026-10-03', '2026-11-03']),
+  ...monthly('p', 'IDAHO POWER', [8000, 9500, 11000], ['2026-09-20', '2026-10-20', '2026-11-19']),
+];
+const spotted = findBills(spotTx, accts, [], '2026-12-09');
+eq('spots monthly charges, not groceries, transfers, old ones or wild amounts', spotted.map((s) => [s.name, s.amount, s.varies, s.next]),
+  [['Idaho Power', 11000, true, '2026-12-19'], ['Netflix', 1599, false, '2026-12-12']]);
+eq('leaves out what\'s a bill already and what you said isn\'t', findBills(spotTx, accts,
+  [{ kind: 'bill', key: 'netflix' }, { kind: 'notBill', key: 'idaho power' }], '2026-12-09').length, 0);
+
+// Planned expenses and savings goals
+const reg = { kind: 'planned', amount: 12000, date: '2027-12-15', from: '2026-12' };
+eq('planned: set aside each month until the month it\'s due', [plannedMonths(reg), plannedFor(reg, '2026-12'), plannedFor(reg, '2027-11'), plannedFor(reg, '2027-12')], [12, 1000, 1000, 0]);
+eq('planned: due the month you plan it, all of it then', plannedFor({ ...reg, date: '2026-12-20' }, '2026-12'), 12000);
+eq('planned: paid, nothing more to set aside', plannedFor({ ...reg, doneAt: 1 }, '2026-12'), 0);
+const g = (id, accountId, share = null) => ({ id, kind: 'goal', accountId, share, target: 100000 });
+const sh = (list) => [...goalShares(list).entries()].map(([k, v]) => [k, Math.round(v * 100)]);
+eq('goals sharing an account split it', [sh([g('a', 'sav'), g('b', 'sav'), g('c', 'other')]), sh([g('a', 'sav', 70), g('b', 'sav')]), sh([g('a', 'sav', 80), g('b', 'sav', 40)])],
+  [[['a', 50], ['b', 50], ['c', 100]], [['a', 70], ['b', 30]], [['a', 67], ['b', 33]]]);
+eq('goal saved from the balance, never below nothing', [goalSaved(50000, 0.5), goalSaved(-2000, 1), goalSaved(null, 1)], [25000, 0, null]);
+eq('goal: a month\'s share to reach it by its date', [goalMonthly({ target: 100000, by: '2027-05-31' }, 40000, '2026-12-09'),
+  goalMonthly({ target: 100000, by: '2027-05-31' }, 100000, '2026-12-09'), goalMonthly({ target: 100000, by: null }, 0, '2026-12-09')], [10000, 0, null]);
+
+// Reminders
+const remind = (plans, txns, tasks, today) => {
+  const r = reminders(plans, txns, tasks, today);
+  return [r.want.map((w) => [w.key, w.title, w.due]), r.paid.map((p) => p.key)];
+};
+eq('no reminder until a few days before', remind([bill()], phoneTx, [], '2026-12-09')[0], []);
+eq('reminder three days before', remind([bill()], phoneTx, [], '2026-12-12')[0], [['bill|b1|2026-12-15', 'Pay Phone', '2026-12-15']]);
+eq('a payment in the bank file means no reminder', remind([bill()], [...phoneTx, tx('p4', 'chk', '2026-12-11', -4500, 'VERIZON')], [], '2026-12-12'),
+  [[], ['bill|b1|2026-11-15', 'bill|b1|2026-12-15']]);
+const car = { id: 'c1', kind: 'planned', name: 'Car registration', amount: 9000, date: '2026-12-11', from: '2026-11', doneAt: null };
+eq('planned expense reminded, and paid once its task is checked off', [
+  remind([car], [], [], '2026-12-09')[0], remind([car], [], [task({ reminderKey: 'plan|c1', doneAt: 5 })], '2026-12-09')],
+  [[['plan|c1', 'Pay Car registration', '2026-12-11']], [[], ['plan|c1']]]);
+eq('set aside this month adds planned and goals', setAsideTotal([reg, { ...g('a', 'sav'), by: '2027-05-31' }], () => 40000, '2026-12-09'), 1000 + 10000);
 
 async function cryptoChecks() {
   const bytes = cx.randomBytes(20);

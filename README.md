@@ -35,6 +35,16 @@ amounts match within four days and one reads like a transfer, and for an account
 hand (no bank file) it adds that account's side itself. The suggested categories aren't
 saved until you change one, so two devices never make two copies.
 
+Bills repeat on a schedule. Bearings spots charges from the same place about a month apart
+at about the same amount and suggests them; you add or dismiss each. Three days before a bill
+is due, a "Pay ..." task comes up on Today. A payment whose description starts with the
+bill's words, near its due date and close to its amount (any amount for a bill that varies),
+marks it paid and checks the task off. Checking the task off by hand counts too. Planned
+expenses are one-time costs with a date; Bearings spreads each over the months until then
+and gets a reminder task the same way. Savings goals are tracked by an account's balance,
+split between goals that share an account. The month's setting aside shows beside the budget.
+Reminder tasks get ids made from the bill and due date, so two devices never add the same one twice.
+
 ## How your data is protected
 
 - Every record is encrypted with AES-GCM-256 before it's written to the browser's storage.

@@ -12,6 +12,7 @@ import { withUndo } from '../undo.js';
 import { todayKey, fmtShortDate, DAY_SHORT, weekday, diffDays } from '../dates.js';
 import { TRANSFER, currentBalance, guessOtherAccount, sortKey } from '../budget.js';
 import { budgetBlock, catById, catOptions, setCategory, sortAll } from './budget.js';
+import { billsBlock, savingBlock } from './plans.js';
 import { plural, account, txnsOf, shortDate, amountValue, closeButton, wireClose, showError, wireDelete } from './money-bits.js';
 
 const PAGE = 100;
@@ -112,6 +113,8 @@ export function render(ctx) {
     <input type="file" id="money-file" accept=".csv,.ofx,.qfx,.qbo,text/csv" hidden data-change="money-file">
     ${accounts.length
       ? `${budgetBlock(ctx)}
+        ${billsBlock(ctx)}
+        ${savingBlock(ctx)}
         <section class="block" aria-labelledby="h-accts">
           <h2 id="h-accts">Accounts</h2>
           <ul class="acct-list">${accounts.map((a) => accountItem(a, today)).join('')}</ul>

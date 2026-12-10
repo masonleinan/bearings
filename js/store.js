@@ -298,6 +298,7 @@ export async function remove(store, id) {
 
 // While a change runs inside recordChanges(), save() keeps the version of each record it replaces.
 let recording = null;
+export const recordingNow = () => recording !== null;
 
 export async function recordChanges(work) {
   const before = new Map();

@@ -8,6 +8,7 @@ import * as month from './views/month.js';
 import * as year from './views/year.js';
 import * as tasks from './views/tasks.js';
 import * as money from './views/money.js';
+import { keepUp } from './views/plans.js';
 import * as categories from './views/categories.js';
 import * as settings from './views/settings.js';
 import * as gate from './views/lock.js';
@@ -76,6 +77,7 @@ function render() {
 
   main.innerHTML = VIEWS[name].render(ctx);
   VIEWS[name].after?.(main, ctx);
+  keepUp(); // reminder tasks for bills and planned expenses
 
   document.querySelectorAll('[data-nav]').forEach((a) => {
     if (a.dataset.nav === (NAV_OF[name] || name)) a.setAttribute('aria-current', 'page');

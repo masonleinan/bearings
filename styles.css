@@ -537,6 +537,18 @@ h2 {
 .bud-kind { color: var(--ink-3); font-size: .9rem; padding-left: 4px; }
 .bud-last { color: var(--ink-3); font-size: .82rem; font-variant-numeric: tabular-nums; }
 .bud-sum { margin: 0; font-weight: 600; }
+.sub-head { margin: 16px 0 2px; font-size: .95rem; font-weight: 650; color: var(--ink-2); }
+.acct.is-late .acct-sub { color: var(--danger); }
+.acct-sub .link { font-size: inherit; margin-left: 4px; }
+.goals { margin-top: 8px; }
+.goal-foot { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.goal.is-reached .bud-left { color: var(--in, #1E7B45); }
+.goal.is-reached .bud-bar span { background: var(--in, #1E7B45); }
+.found-rows { display: flex; flex-direction: column; gap: 12px; }
+.found-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 10px; align-items: center; padding-bottom: 12px; border-bottom: 1px solid var(--contour); }
+.found-row input { min-width: 0; font-weight: 650; }
+.found-what { grid-column: 1 / -1; color: var(--ink-2); font-size: .88rem; font-variant-numeric: tabular-nums; }
+.found-acts { grid-column: 2; grid-row: 1; display: flex; gap: 6px; }
 .sort-status { margin: 0; font-weight: 600; }
 .sort-status:empty { display: none; }
 .sort-rows { display: flex; flex-direction: column; border-top: 1px solid var(--contour); }
@@ -899,6 +911,9 @@ body.gated main { display: grid; justify-items: center; align-content: start; pa
   .bud-row > :last-child { grid-column: 3; grid-row: 1; }
   .sort-row { grid-template-columns: minmax(0, 1fr) auto; }
   .sort-row select { grid-column: 1 / -1; }
+  .found-row { grid-template-columns: minmax(0, 1fr); }
+  .found-acts { grid-column: 1; grid-row: auto; }
+  .found-acts .btn { flex: 1; }
   .page-money .head-actions .btn { flex: 1; }
   .cat-count { display: none; }
   .nav-settings { margin-top: 0; }

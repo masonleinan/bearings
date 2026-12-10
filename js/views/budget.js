@@ -3,8 +3,9 @@
 
 import { state, save, saveMany, live, stableId, uid } from '../store.js';
 import {
-  INCOME, TRANSFER, moneyCategories, isFixed, budgetFor, monthSummary, sortKey, autoSort, guessOtherAccount,
+  INCOME, TRANSFER, moneyCategories, isFixed, budgetFor, monthSummary, sortKey, autoSort, guessOtherAccount, currentBalance,
 } from '../budget.js';
+import { setAsideTotal } from '../plans.js';
 import { fmtMoney, fmtSigned, parseMoney } from '../money.js';
 import { esc, onAction, openDialog, closeDialog, rerender } from '../ui.js';
 import { icon } from '../icons.js';
@@ -17,6 +18,11 @@ let month = null; // "2026-12", the month the budget shows
 export const cats = () => moneyCategories(state.moneyCats);
 export const catById = (id) => (id ? cats().find((c) => c.id === id) || null : null);
 const liveAccountIds = () => new Set(live('accounts').map((a) => a.id));
+// This month's setting aside for planned expenses and savings goals.
+const setAsideNow = (today) => setAsideTotal(state.moneyPlans, (id) => {
+  const a = account(id);
+  return a ? currentBalance(a, state.transactions)?.amount ?? null : null;
+}, today);
 const monthName = (m) => `${MONTH_LONG[Number(m.slice(5)) - 1]} ${m.slice(0, 4)}`;
 const prevMonth = (m) => {
   const [y, mo] = m.split('-').map(Number);
@@ -137,6 +143,7 @@ export function budgetBlock(ctx) {
   const budgeted = rows.reduce((n, r) => n + (r.budget || 0), 0);
   const anyBudget = rows.some((r) => r.budget != null);
   const waiting = unsorted().length;
+  const aside = setAsideNow(ctx.today);
   return `<section class="block first budget" aria-labelledby="h-budget">
     <div class="block-head">
       <h2 id="h-budget">Budget</h2>
@@ -150,6 +157,7 @@ export function budgetBlock(ctx) {
       <div><dt>Income</dt><dd>${fmtMoney(s.income)}</dd></div>
       <div><dt>Spent</dt><dd>${fmtMoney(s.spent)}</dd></div>
       ${anyBudget ? `<div><dt>Budgeted</dt><dd>${fmtMoney(budgeted)}</dd></div>` : ''}
+      ${month === current && aside ? `<div><dt>Set aside</dt><dd>${fmtMoney(aside)}</dd></div>` : ''}
     </dl>
     ${waiting ? `<div class="bud-notice">
         <span>${plural(waiting, 'transaction')} ${waiting === 1 ? "isn't" : "aren't"} sorted yet${s.unsorted ? `, ${s.unsorted.toLocaleString('en-US')} of ${s.unsorted === 1 ? 'it' : 'them'} this month` : ''}.</span>
@@ -174,6 +182,7 @@ function editDialog() {
   const last = prevMonth(month);
   const s = monthSummary(live('transactions'), list, last, liveAccountIds());
   const removed = new Set();
+  const aside = setAsideNow(todayKey());
   let added = 0;
 
   const row = (c) => {
@@ -217,7 +226,8 @@ function editDialog() {
       const v = parseMoney(i.value);
       if (v) total += Math.abs(v);
     });
-    form.querySelector('.bud-sum').textContent = `${fmtMoney(total)} a month in budgets${s.income ? `. Income last month: ${fmtMoney(s.income)}` : ''}${s.income && total > s.income ? `, ${fmtMoney(total - s.income)} less than this` : ''}.`;
+    const all = total + aside;
+    form.querySelector('.bud-sum').textContent = `${fmtMoney(total)} a month in budgets${aside ? `, plus ${fmtMoney(aside)} to set aside this month` : ''}${s.income ? `. Income last month: ${fmtMoney(s.income)}` : ''}${s.income && all > s.income ? `, ${fmtMoney(all - s.income)} less than this` : ''}.`;
   };
   form.addEventListener('input', sum);
   form.addEventListener('click', (e) => {
