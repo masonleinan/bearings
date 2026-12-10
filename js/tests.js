@@ -32,6 +32,7 @@ import {
 } from './gcal.js';
 import { parseAlert, bankOf, filterSearch, unentity, reconcile, alreadyThere } from './alerts.js';
 import { senderName, gmailLabelLink, cleanLabel, unreadText } from './school.js';
+import { groupOf, cleanField, recordTitle, spanWord, recordError, recordsIn, historyGaps, historyCheck, gapWord, masked, copied } from './records.js';
 import { cleanText, cleanName, aboutBySection, frameworkGroups, frameworkError, updatedWord, periodLabel, periodChoices, periodEnded, carriedPeriod, plansAt, planError, planGaps, taskProgress, withPlan } from './life.js';
 import { moneyPicture, checkPurchase, fitsOn, findPay, suggestWeekly } from './afford.js';
 
@@ -863,6 +864,32 @@ async function sendToLive(route, body) {
   const prog = taskProgress('p', tasks, '2026-12', (t) => !!t.repeat);
   eq('task progress: a repeating series counts this month, one-time tasks done or not', prog.map((g) => [g.title, g.repeating, g.doneThisMonth, g.done && !g.open]), [['Workout', true, 2, false], ['Boxes', false, 0, false], ['Sign the lease', false, 1, true]]);
   eq('linking and unlinking a plan keeps other links', [withPlan({ planIds: ['q'] }, 'p', true).planIds, withPlan({ planIds: ['q', 'p'] }, 'p', false).planIds, withPlan({}, 'p', true).planIds], [['q', 'p'], ['q'], ['p']]);
+}
+
+// Records
+{
+  eq('record fields are tidied, long ones keep their lines', [cleanField('  Jane   Q  Doe ', 'text'), cleanField(' 12 Main St \r\n\n  Moscow,  ID ', 'long')], ['Jane Q Doe', '12 Main St\nMoscow, ID']);
+  eq('record names: main field, or the group for one-record groups', [recordTitle({ group: 'ids', fields: { kind: 'Passport' } }), recordTitle({ group: 'ids', fields: {} }), recordTitle({ group: 'personal', fields: { name: 'X' } })], ['Passport', 'Unnamed ID or document', 'Personal details']);
+  eq('dated spans in words', [spanWord({ from: '2023-08', to: null }), spanWord({ from: '2020-01', to: '2023-07' }), spanWord({})], ['Aug 2023 to now', 'Jan 2020 to Jul 2023', '']);
+  const addr = groupOf('addresses');
+  eq('a record needs its main field, and sensible dates', [
+    recordError(addr, {}, '2020-01', null) !== '', recordError(addr, { address: 'x' }, '', null) !== '', recordError(addr, { address: 'x' }, '2020-05', '2020-01') !== '',
+    recordError(addr, { address: 'x' }, '2020-01', null), recordError(groupOf('personal'), {}, null, null) !== '', recordError(groupOf('personal'), { eyes: 'Brown' }, null, null),
+  ], [true, true, true, '', true, '']);
+  const recs = [
+    { id: 'a', kind: 'record', group: 'addresses', fields: { address: 'Old' }, from: '2018-03', to: '2021-06' },
+    { id: 'b', kind: 'record', group: 'addresses', fields: { address: 'Now' }, from: '2022-01', to: null },
+    { id: 'c', kind: 'record', group: 'addresses', fields: { address: 'Mid' }, from: '2021-07', to: '2021-09' },
+    { id: 'd', kind: 'record', group: 'addresses', fields: { address: 'Gone' }, from: '2010-01', deleted: true },
+    { id: 'e', kind: 'record', group: 'nope', fields: {} },
+  ];
+  eq('dated records newest first, ongoing on top', recordsIn(recs, 'addresses').map((r) => r.id), ['b', 'c', 'a']);
+  const list = recordsIn(recs, 'addresses');
+  eq('history gaps are the months nobody covers', historyGaps(list, '2018-03', '2026-12-10').map(gapWord), ['Oct 2021 to Dec 2021']);
+  const c = historyCheck(list, '2026-12-10');
+  eq('history goes back to the first record, in whole years', [c.since, c.years, c.gaps.length], ['2018-03', 8, 1]);
+  eq('hidden values show only dots', [masked('123456789'), masked('12'), masked('')], ['••••••••', '••••', '']);
+  eq('dates copy the way forms want them', [copied({ type: 'date' }, '2001-03-05'), copied({ type: 'month' }, '2020-07'), copied({ type: 'text' }, 'x')], ['03/05/2001', '07/2020', 'x']);
 }
 
 // School email

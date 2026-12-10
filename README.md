@@ -130,6 +130,16 @@ was done this month, and stays linked as it repeats). Bearings points out plans 
 or year is over (mark done, carry on or drop), plans not built from a framework, and
 frameworks no plan uses yet.
 
+## Records
+
+The Records tab keeps personal information ready for forms: personal details, contact, IDs
+and documents, address history, education, work history, family and references, health and
+vehicles. Every value has a Copy button (dates copy as 03/05/2001), and ID, VIN and policy
+numbers stay hidden until you tap Show. Address, school and work histories show how far back
+they go and any months not covered, since background forms ask for a full history. Records
+live in the `life` store as `kind: 'record'`, encrypted and synced like the rest;
+`js/records.js` has the groups and checks, `js/views/records.js` the screen.
+
 ## How your data is protected
 
 - Every record is encrypted with AES-GCM-256 before it's written to the browser's storage.

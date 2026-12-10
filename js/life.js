@@ -5,6 +5,7 @@
 //   plan       { horizon, title, done, period, parentId, frameworkIds, status, closedAt }
 //              horizon '5y' | '1y' | '1m'; period is the year it's reached by (5y), the year
 //              (1y) or the month (1m); status 'active' | 'done' | 'dropped'.
+//   record     personal records for forms; see records.js
 // Tasks and money goals or planned expenses link to plans with planIds on their own records,
 // so a repeating task's next copies stay linked.
 
