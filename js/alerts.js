@@ -36,7 +36,7 @@ function place(text) {
 }
 
 // An alert's text -> { posted, amount (cents, minus for a charge), date, description }, or null.
-// The text can be Gmail's preview line, which may stop partway. `received` (YYYY-MM-DD) gives the year: an alert for 12/31 read on Jan 2 is last year's.
+// The text can be an email's body or Gmail's preview line, which may stop partway. `received` (YYYY-MM-DD) gives the year: an alert for 12/31 read on Jan 2 is last year's.
 export function parseAlert(text, received) {
   const m = RE.exec(String(text || '').replace(/\s+/g, ' '));
   if (!m) return null;

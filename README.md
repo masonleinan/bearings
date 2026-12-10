@@ -95,11 +95,12 @@ and other mail are skipped; only the date, amount and place are kept, never card
 bank file is imported later, its copy of each purchase (same account and amount, dated from a
 day before to four days after) replaces the alert's copy and keeps its category.
 
-It asks Google for `gmail.metadata` only (labels, headers and the preview line, never the
-emails themselves), which can't search mail, hence the label. The alert is read from Gmail's
-preview line, which can stop partway, so the place may be cut short. `js/alerts.js` reads alerts
-and matches them to file transactions; `js/google.js` fetches them. The ids of emails already
-read are kept on the device, outside the encrypted records.
+It asks Google for `gmail.readonly`: the narrower `gmail.metadata` leaves out both the preview
+line and the body, where an alert's amount is (tried first, Dec 9). Bearings limits itself
+instead: it lists only mail with the Bearings label and reads each alert's body (or preview line)
+for the purchase. `js/alerts.js` reads alerts and matches them to file transactions;
+`js/google.js` fetches them. The ids of emails already read are kept on the device, outside the
+encrypted records.
 
 ## How your data is protected
 

@@ -91,7 +91,7 @@ const filterSteps = () => `<details class="filter-steps"><summary>Set up the Gma
 function alertsBlock() {
   const on = google.alertsOn();
   const a = google.alertSettings();
-  const signedIn = google.hasKey('https://www.googleapis.com/auth/gmail.metadata');
+  const signedIn = google.alertsSignedIn();
   const accts = state.accounts.filter((x) => !x.deleted);
   const where = on
     ? google.banks.map((b) => `${esc(b.name)} alerts go to ${esc(accts.find((x) => x.id === a.accounts?.[b.domain])?.name || 'no account (skipped)')}`).join('. ')
@@ -109,7 +109,7 @@ function alertsBlock() {
               `<button class="btn primary" data-action="set-alerts-on" ${accts.length ? '' : 'disabled'}>Turn on</button>`)}
       </ul>
       ${filterSteps()}
-      <p class="hint">Google lets Bearings see your Gmail's labels, senders, subjects and preview lines, not the emails themselves. Bearings only looks at mail with the ${esc(google.alertLabel)} label, and keeps only each purchase's date, amount and place, not card numbers. Your sync server never sees any of it. When you import a bank file, its copy of each purchase replaces the alert's.</p>
+      <p class="hint">Google's permission lets Bearings read Gmail; it's the only one that includes what an alert says. Bearings only opens mail with the ${esc(google.alertLabel)} label, and keeps only each purchase's date, amount and place, not card numbers. Your sync server never sees any of it. When you import a bank file, its copy of each purchase replaces the alert's.</p>
     </section>`;
 }
 
@@ -472,7 +472,7 @@ const googleConnect = async (el, first) => {
 onAction('set-google-on', (el) => googleConnect(el, true));
 
 onAction('set-google-sync', async (el) => {
-  if (!google.hasKey()) return googleConnect(el, false);
+  if (!google.ready()) return googleConnect(el, false); // signed out, or missing a permission now needed
   el.disabled = true;
   await google.syncNow();
   el.disabled = false;
@@ -490,7 +490,7 @@ onAction('set-alerts-on', () => {
   openDialog(`<form class="editor" data-form="set-alerts-on" novalidate>
     ${dialogHead(google.alertsOn() ? 'Where bank alerts go' : 'Read bank alerts from Gmail?')}
     ${google.banks.map(pick).join('')}
-    ${google.alertsOn() ? '' : `<p class="confirm-text">A Google window opens. Google will ask to let Bearings see your email's metadata (labels and headers, not the emails themselves). Bearings only looks at mail with the ${esc(google.alertLabel)} label, from a week ago on.</p>${filterSteps()}`}
+    ${google.alertsOn() ? '' : `<p class="confirm-text">A Google window opens. Google will ask to let Bearings read your Gmail: it's the only permission that includes what an alert says. Bearings only opens mail with the ${esc(google.alertLabel)} label, from a week ago on.</p>${filterSteps()}`}
     ${dialogFoot(google.alertsOn() ? 'Save' : 'Turn on')}
   </form>`);
 });

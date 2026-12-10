@@ -4,9 +4,9 @@
 // Signing in opens a Google window (OAuth 2.0 for browser apps, no client secret). Google sends
 // back a key good for about an hour, which Bearings keeps only in memory; after that, or after
 // reloading, "Reconnect" opens the window again (it closes by itself when you're still signed in
-// to Google). The key only reaches calendars Bearings made, and, with bank alerts on, Gmail's
-// "metadata" (labels, senders, subjects and preview lines, never the emails themselves). Bearings
-// only looks at mail with the Bearings label, and keeps only what each alert says about the purchase.
+// to Google). The key only reaches calendars Bearings made, and, with bank alerts on, reads Gmail.
+// Google offers no narrower access that includes what an alert says, so Bearings limits itself:
+// it only opens mail with the Bearings label, and keeps only what each alert says about the purchase.
 //
 // What's kept on this device outside the encrypted records (in the sync store): record ids with
 // the change times last synced, the calendar's id, and the ids of alert emails already read.
@@ -93,7 +93,7 @@ export function problemText(err) {
   switch (err?.code) {
     case 'popup-blocked': return 'The browser blocked the Google window. Allow pop-ups for Bearings and try again.';
     case 'denied': return 'Google wasn\'t connected: access was declined.';
-    case 'no-gmail': return 'Bank alerts need permission to see your Gmail\'s labels and headers. Try again and leave that box ticked.';
+    case 'no-gmail': return 'Bank alerts need permission to read Gmail. Try again and leave that box ticked.';
     case 'no-scope': return 'Google Calendar wasn\'t connected: Bearings needs permission to its calendar. Try again and leave that box ticked.';
     case 'closed': return 'The Google window closed before it finished.';
     default: return 'Google Calendar didn\'t connect. Try again in a minute.';
@@ -266,6 +266,24 @@ const GMAIL = 'https://www.googleapis.com/gmail/v1/users/me';
 const SEEN_ID = 'gmail';
 const LOOK_BACK = 7; // days before alerts were turned on
 
+// An email's text: its body (plain, or HTML as text), then Gmail's preview line.
+function messageText(msg) {
+  const texts = [];
+  const walk = (part) => {
+    if (!part) return;
+    if (part.body?.data && /^text\/(plain|html)/i.test(part.mimeType || '')) {
+      try {
+        const bytes = Uint8Array.from(atob(part.body.data.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
+        const text = new TextDecoder().decode(bytes);
+        texts.push(/html/i.test(part.mimeType) ? unentity(text.replace(/<(style|script)[\s\S]*?<\/\1>/gi, ' ').replace(/<[^>]+>/g, ' ')) : text);
+      } catch { /* not readable text */ }
+    }
+    (part.parts || []).forEach(walk);
+  };
+  walk(msg.payload);
+  return [...texts, unentity(msg.snippet)];
+}
+
 export const alertCounts = { added: 0, skipped: 0 };
 
 async function alertsOnce() {
@@ -292,8 +310,7 @@ async function alertsOnce() {
     if (seen.has(mid)) continue;
     const id = await store.stableId('alert', mid);
     if (store.state.transactions.some((t) => t.id === id)) { seen.add(mid); continue; } // read on another device
-    const msg = await call('GET', `/messages/${mid}?format=metadata&metadataHeaders=From`, null, GMAIL);
-    if (typeof msg.snippet !== 'string') throw new GoogleError('no-preview'); // left unread, to try again
+    const msg = await call('GET', `/messages/${mid}?format=full`, null, GMAIL);
     seen.add(mid);
     if (Number(msg.internalDate) < Date.parse(`${since}T00:00`)) continue; // from before alerts were on
     const from = (msg.payload?.headers || []).find((h) => /^from$/i.test(h.name))?.value;
@@ -301,7 +318,7 @@ async function alertsOnce() {
     const accountId = bank && a.accounts?.[bank.domain];
     if (!accountId || !store.state.accounts.some((x) => x.id === accountId && !x.deleted)) continue;
     const received = todayKey(new Date(Number(msg.internalDate) || Date.now()));
-    const found = parseAlert(unentity(msg.snippet), received);
+    const found = messageText(msg).map((t) => parseAlert(t, received)).find(Boolean);
     if (!found || !found.posted) continue; // not a purchase alert, or a denied one
     const t = { id, accountId, date: found.date, amount: found.amount, description: found.description };
     if (alreadyThere(t, [...store.state.transactions, ...fresh])) { alertCounts.skipped++; continue; }
@@ -410,7 +427,6 @@ export function describeAlerts() {
   if (!hasKey(GMAIL_SCOPE)) return 'On, but this device needs to sign in to Google again to read new alerts.';
   if (last.problem === 'offline') return "Can't reach Gmail right now. Bearings will try again.";
   if (last.alertProblem === 'no-label') return `There's no Gmail label called ${LABEL} yet. Make the Gmail filter below, then Bearings will find it.`;
-  if (last.alertProblem === 'no-preview') return "Gmail didn't send the preview line Bearings reads alerts from, so nothing was added.";
   if (last.alertProblem) return "The last check for alerts didn't finish. Bearings will try again.";
   const when = last.at ? new Date(last.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : null;
   const n = alertCounts.added;
@@ -418,4 +434,5 @@ export function describeAlerts() {
 }
 export const banks = BANKS;
 export const alertLabel = LABEL;
+export const alertsSignedIn = () => hasKey(GMAIL_SCOPE);
 export const alertFilter = filterSearch;

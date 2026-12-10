@@ -17,6 +17,6 @@ export const SYNC_URL = live ? LIVE_SYNC_URL : `${location.origin}/sync`;
 // the local copies on port 5180). Bearings uses no client secret.
 export const GOOGLE_CLIENT_ID = '701487944079-njlaujtin02ukhrkqqvbc1te0gsav9r0.apps.googleusercontent.com';
 export const GOOGLE_SCOPE = 'https://www.googleapis.com/auth/calendar.app.created';
-// Bank alerts: Gmail's "metadata" access (labels, senders, subjects and preview lines, not the
-// emails themselves). Bearings only reads mail with the Bearings label.
-export const GMAIL_SCOPE = 'https://www.googleapis.com/auth/gmail.metadata';
+// Bank alerts: read-only Gmail. (The narrower "metadata" access leaves out the preview line and
+// the body, where the amount is.) Bearings only opens mail with the Bearings label.
+export const GMAIL_SCOPE = 'https://www.googleapis.com/auth/gmail.readonly';
