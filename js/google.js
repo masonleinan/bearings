@@ -1,24 +1,29 @@
-// Google Calendar sync: signing in to Google and talking to the Calendar API, straight from this
-// browser. Nothing goes through the sync server.
+// Google: Calendar sync, and bank alerts read from Gmail. Signing in to Google and talking to its
+// APIs happens straight from this browser; nothing goes through the sync server.
 //
 // Signing in opens a Google window (OAuth 2.0 for browser apps, no client secret). Google sends
 // back a key good for about an hour, which Bearings keeps only in memory; after that, or after
 // reloading, "Reconnect" opens the window again (it closes by itself when you're still signed in
-// to Google). The key only reaches calendars Bearings made.
+// to Google). The key only reaches calendars Bearings made, and, with bank alerts on, Gmail's
+// "metadata" (labels, senders, subjects and preview lines, never the emails themselves). Bearings
+// only looks at mail with the Bearings label, and keeps only what each alert says about the purchase.
 //
 // What's kept on this device outside the encrypted records (in the sync store): record ids with
-// the change times last synced, and the calendar's id. Nothing you wrote.
+// the change times last synced, the calendar's id, and the ids of alert emails already read.
+// Nothing you wrote.
 
 import * as store from './store.js';
 import * as db from './db.js';
-import { GOOGLE_CLIENT_ID, GOOGLE_SCOPE } from './config.js';
+import { GOOGLE_CLIENT_ID, GOOGLE_SCOPE, GMAIL_SCOPE } from './config.js';
 import { plan, groupListing, googleUpdated } from './gcal.js';
+import { BANKS, LABEL, filterSearch, bankOf, unentity, parseAlert, alreadyThere } from './alerts.js';
+import { addDays, todayKey } from './dates.js';
 
 const API = 'https://www.googleapis.com/calendar/v3';
 const EVERY = 60000; // checks Google this often while Bearings is open and on screen
 const SOON = 3000; // after a change in Bearings
 
-let token = null; // { value, expires }
+let token = null; // { value, expires, scopes }
 let running = null;
 let again = false;
 let timer = null;
@@ -31,9 +36,18 @@ const notify = () => listeners.forEach((fn) => fn());
 
 const tz = () => Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
 const settings = () => store.state.settings.google || null;
-export const isOn = () => !!settings()?.on;
-export const hasKey = () => !!token && token.expires > Date.now() + 30000;
-export const status = () => ({ on: isOn(), connected: isOn() && hasKey(), ...last, busy: !!running });
+const saveGoogle = (patch) => store.saveSettings({ google: { ...(settings() || {}), ...patch } });
+export const isOn = () => !!settings()?.on; // Calendar
+export const alertsOn = () => !!settings()?.alerts?.on;
+export const alertSettings = () => settings()?.alerts || null;
+const anyOn = () => isOn() || alertsOn();
+// The permissions you've agreed to before (asked again only for new ones). Older settings had only Calendar.
+const granted = () => settings()?.granted || (isOn() ? [GOOGLE_SCOPE] : []);
+const wanted = () => [...(isOn() ? [GOOGLE_SCOPE] : []), ...(alertsOn() ? [GMAIL_SCOPE] : [])];
+export const hasKey = (scope) => !!token && token.expires > Date.now() + 30000 && (!scope || token.scopes.includes(scope));
+// Signed in with every permission that what's on needs.
+export const ready = () => anyOn() && hasKey() && wanted().every((s) => token.scopes.includes(s));
+export const status = () => ({ on: isOn(), connected: isOn() && hasKey(GOOGLE_SCOPE), ...last, busy: !!running });
 
 class GoogleError extends Error {
   constructor(code, status) {
@@ -47,13 +61,13 @@ class GoogleError extends Error {
 
 const redirectUri = () => new URL('oauth.html', location.href.split('#')[0].split('?')[0]).href;
 
-// Must run straight from a click, so the browser lets the window open.
-export function signIn() {
+// Must run straight from a click, so the browser lets the window open. Asks for `scopes`.
+export function signIn(scopes = wanted()) {
   const state = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
   const url = new URL('https://accounts.google.com/o/oauth2/v2/auth');
   url.search = new URLSearchParams({
-    client_id: GOOGLE_CLIENT_ID, redirect_uri: redirectUri(), response_type: 'token', scope: GOOGLE_SCOPE,
-    state, include_granted_scopes: 'false', ...(isOn() ? {} : { prompt: 'consent' }),
+    client_id: GOOGLE_CLIENT_ID, redirect_uri: redirectUri(), response_type: 'token', scope: scopes.join(' '),
+    state, include_granted_scopes: 'false', ...(scopes.every((s) => granted().includes(s)) ? {} : { prompt: 'consent' }),
   }).toString();
   const win = window.open(url.href, 'bearings-google', 'popup,width=480,height=640');
   if (!win) return Promise.reject(new GoogleError('popup-blocked'));
@@ -64,8 +78,10 @@ export function signIn() {
       const p = new URLSearchParams(e.data?.hash || '');
       if (p.get('state') !== state) return;
       if (p.get('error')) return done(reject, new GoogleError(p.get('error') === 'access_denied' ? 'denied' : 'failed'));
-      if (!(p.get('scope') || '').split(' ').includes(GOOGLE_SCOPE)) return done(reject, new GoogleError('no-scope'));
-      token = { value: p.get('access_token'), expires: Date.now() + (Number(p.get('expires_in')) || 3600) * 1000 };
+      const got = (p.get('scope') || '').split(' ');
+      if (!scopes.every((s) => got.includes(s))) return done(reject, new GoogleError(scopes.includes(GMAIL_SCOPE) && !got.includes(GMAIL_SCOPE) ? 'no-gmail' : 'no-scope'));
+      token = { value: p.get('access_token'), expires: Date.now() + (Number(p.get('expires_in')) || 3600) * 1000, scopes: got };
+      if (!got.every((g) => granted().includes(g))) saveGoogle({ granted: [...new Set([...granted(), ...got])] }).catch(() => {});
       done(resolve);
     };
     // Google's window is cut off from this page, so it can't tell when it's closed: give up after a while.
@@ -76,20 +92,21 @@ export function signIn() {
 export function problemText(err) {
   switch (err?.code) {
     case 'popup-blocked': return 'The browser blocked the Google window. Allow pop-ups for Bearings and try again.';
-    case 'denied': return 'Google Calendar wasn\'t connected: access was declined.';
+    case 'denied': return 'Google wasn\'t connected: access was declined.';
+    case 'no-gmail': return 'Bank alerts need permission to see your Gmail\'s labels and headers. Try again and leave that box ticked.';
     case 'no-scope': return 'Google Calendar wasn\'t connected: Bearings needs permission to its calendar. Try again and leave that box ticked.';
     case 'closed': return 'The Google window closed before it finished.';
     default: return 'Google Calendar didn\'t connect. Try again in a minute.';
   }
 }
 
-/* ---------- The Calendar API ---------- */
+/* ---------- The Calendar and Gmail APIs ---------- */
 
-async function call(method, path, body) {
+async function call(method, path, body, base = API) {
   if (!hasKey()) throw new GoogleError('no-key');
   let res;
   try {
-    res = await fetch(`${API}${path}`, {
+    res = await fetch(`${base}${path}`, {
       method,
       headers: { Authorization: `Bearer ${token.value}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
       body: body ? JSON.stringify(body) : undefined,
@@ -121,7 +138,7 @@ async function listAll(calendarId) {
 
 async function makeCalendar() {
   const c = await call('POST', '/calendars', { summary: 'Bearings', description: 'Kept in step with Bearings.', timeZone: tz() });
-  await store.saveSettings({ google: { on: true, calendarId: c.id } });
+  await saveGoogle({ on: true, calendarId: c.id });
   return c.id;
 }
 
@@ -165,8 +182,21 @@ export function syncNow() {
 }
 
 async function syncOnce() {
-  if (store.getStatus() !== 'open' || !isOn()) return;
+  if (store.getStatus() !== 'open' || !anyOn()) return;
   if (!hasKey()) throw new GoogleError('no-key');
+  if (isOn() && hasKey(GOOGLE_SCOPE)) await calendarOnce();
+  if (alertsOn() && hasKey(GMAIL_SCOPE)) {
+    try {
+      await alertsOnce();
+      last.alertProblem = null;
+    } catch (err) {
+      last.alertProblem = err.code || 'failed'; // kept apart, so Calendar's state stays its own
+      if (err.code === 'no-key' || err.code === 'offline') throw err;
+    }
+  }
+}
+
+async function calendarOnce() {
   let calendarId = settings().calendarId;
   let items;
   try {
@@ -230,23 +260,107 @@ async function syncOnce() {
   await db.put('sync', mapRec);
 }
 
+/* ---------- Bank alerts from Gmail ---------- */
+
+const GMAIL = 'https://www.googleapis.com/gmail/v1/users/me';
+const SEEN_ID = 'gmail';
+const LOOK_BACK = 7; // days before alerts were turned on
+
+export const alertCounts = { added: 0, skipped: 0 };
+
+async function alertsOnce() {
+  const a = alertSettings();
+  const since = [addDays(todayKey(), -30), a.since || addDays(todayKey(), -LOOK_BACK)].sort()[1];
+  const seenRec = (await db.get('sync', SEEN_ID).catch(() => null)) || { id: SEEN_ID, ids: [] };
+  const seen = new Set(seenRec.ids);
+  const labels = (await call('GET', '/labels', null, GMAIL)).labels || [];
+  const label = labels.find((l) => l.name.toLowerCase() === LABEL.toLowerCase());
+  if (!label) throw new GoogleError('no-label');
+  // Newest first, a page at a time: a page with nothing new stops it.
+  const ids = [];
+  let page = '';
+  for (let i = 0; i < 5; i++) {
+    const q = new URLSearchParams({ labelIds: label.id, maxResults: '50', ...(page ? { pageToken: page } : {}) });
+    const data = await call('GET', `/messages?${q}`, null, GMAIL);
+    const got = (data.messages || []).map((m) => m.id);
+    ids.push(...got);
+    if (!data.nextPageToken || got.every((mid) => seen.has(mid))) break;
+    page = data.nextPageToken;
+  }
+  const fresh = [];
+  for (const mid of ids) {
+    if (seen.has(mid)) continue;
+    const id = await store.stableId('alert', mid);
+    if (store.state.transactions.some((t) => t.id === id)) { seen.add(mid); continue; } // read on another device
+    const msg = await call('GET', `/messages/${mid}?format=metadata&metadataHeaders=From`, null, GMAIL);
+    if (typeof msg.snippet !== 'string') throw new GoogleError('no-preview'); // left unread, to try again
+    seen.add(mid);
+    if (Number(msg.internalDate) < Date.parse(`${since}T00:00`)) continue; // from before alerts were on
+    const from = (msg.payload?.headers || []).find((h) => /^from$/i.test(h.name))?.value;
+    const bank = bankOf(from);
+    const accountId = bank && a.accounts?.[bank.domain];
+    if (!accountId || !store.state.accounts.some((x) => x.id === accountId && !x.deleted)) continue;
+    const received = todayKey(new Date(Number(msg.internalDate) || Date.now()));
+    const found = parseAlert(unentity(msg.snippet), received);
+    if (!found || !found.posted) continue; // not a purchase alert, or a denied one
+    const t = { id, accountId, date: found.date, amount: found.amount, description: found.description };
+    if (alreadyThere(t, [...store.state.transactions, ...fresh])) { alertCounts.skipped++; continue; }
+    fresh.push({ ...t, source: 'alert', importedAt: Date.now(), categoryId: null, note: '' });
+  }
+  if (fresh.length) {
+    await store.saveMany('transactions', fresh);
+    alertCounts.added += fresh.length;
+    const { sortAll } = await import('./views/budget.js');
+    await sortAll();
+  }
+  seenRec.ids = [...seen].slice(-2000);
+  await db.put('sync', seenRec);
+}
+
 /* ---------- Connecting, and keeping it going ---------- */
 
 // Connects (from a click), then syncs. First time: makes the Bearings calendar.
 export async function connect() {
-  const signing = signIn();
+  const signing = signIn([...new Set([...wanted(), GOOGLE_SCOPE])]);
   await signing;
-  if (!isOn()) await store.saveSettings({ google: { on: true, calendarId: settings()?.calendarId || null } });
+  if (!isOn()) await saveGoogle({ on: true, calendarId: settings()?.calendarId || null });
   start();
   return syncNow();
 }
 
+// Signs in again with what's on (from a click), then syncs.
+export async function reconnect() {
+  await signIn();
+  start();
+  return syncNow();
+}
+
+// Turns bank alerts on (from a click): `accounts` maps each bank's domain to an account id.
+export async function alertsConnect(accounts) {
+  const signing = signIn([...new Set([...wanted(), GMAIL_SCOPE])]);
+  await signing;
+  await saveGoogle({ alerts: { on: true, accounts, since: alertSettings()?.since || addDays(todayKey(), -LOOK_BACK) } });
+  start();
+  return syncNow();
+}
+
+export const saveAlertAccounts = (accounts) => saveGoogle({ alerts: { ...(alertSettings() || {}), accounts } });
+
+export async function alertsOff() {
+  await saveGoogle({ alerts: { ...(alertSettings() || {}), on: false } });
+  if (token) token = { ...token, scopes: token.scopes.filter((s) => s !== GMAIL_SCOPE) };
+  if (!anyOn()) stop();
+  notify();
+}
+
 export async function disconnect() {
-  const t = token;
-  token = null;
-  stop();
-  await store.saveSettings({ google: { on: false, calendarId: settings()?.calendarId || null } });
-  if (t) fetch(`https://oauth2.googleapis.com/revoke?token=${encodeURIComponent(t.value)}`, { method: 'POST' }).catch(() => {});
+  await saveGoogle({ on: false, calendarId: settings()?.calendarId || null });
+  if (!alertsOn()) {
+    const t = token;
+    token = null;
+    stop();
+    if (t) fetch(`https://oauth2.googleapis.com/revoke?token=${encodeURIComponent(t.value)}`, { method: 'POST' }).catch(() => {});
+  }
   last = { at: null, problem: null, cantShow: 0 };
   notify();
 }
@@ -266,7 +380,7 @@ function stop() {
 export function init() {
   // A change in Bearings goes to Google a few seconds later.
   store.onWrite((s) => {
-    if ((s === 'events' || s === 'tasks') && isOn() && hasKey() && !running) {
+    if ((s === 'events' || s === 'tasks') && isOn() && hasKey(GOOGLE_SCOPE) && !running) {
       clearTimeout(soonTimer);
       soonTimer = setTimeout(syncNow, SOON);
     }
@@ -282,7 +396,7 @@ export function init() {
 export function describe() {
   if (!isOn()) return 'Not connected.';
   if (running) return 'Syncing with Google Calendar...';
-  if (!hasKey()) return 'Connected, but this device needs to sign in to Google again to sync.';
+  if (!hasKey(GOOGLE_SCOPE)) return 'Connected, but this device needs to sign in to Google again to sync.';
   const p = last.problem;
   if (p === 'offline') return "Can't reach Google right now. Bearings will try again.";
   if (p === 'too-many-deletes') return 'Google Calendar shows most of your events as deleted, so nothing was changed in Bearings. If you deleted them in Google on purpose, delete them in Bearings too.';
@@ -290,3 +404,18 @@ export function describe() {
   const when = last.at ? new Date(last.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : null;
   return `${when ? `Synced at ${when}.` : 'Connected.'}${last.cantShow ? ` ${last.cantShow} Google event${last.cantShow === 1 ? '' : 's'} can't be shown in Bearings (all-day, or repeating in a way Bearings doesn't).` : ''}`;
 }
+
+export function describeAlerts() {
+  if (!alertsOn()) return 'Off.';
+  if (!hasKey(GMAIL_SCOPE)) return 'On, but this device needs to sign in to Google again to read new alerts.';
+  if (last.problem === 'offline') return "Can't reach Gmail right now. Bearings will try again.";
+  if (last.alertProblem === 'no-label') return `There's no Gmail label called ${LABEL} yet. Make the Gmail filter below, then Bearings will find it.`;
+  if (last.alertProblem === 'no-preview') return "Gmail didn't send the preview line Bearings reads alerts from, so nothing was added.";
+  if (last.alertProblem) return "The last check for alerts didn't finish. Bearings will try again.";
+  const when = last.at ? new Date(last.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : null;
+  const n = alertCounts.added;
+  return `On.${when ? ` Checked at ${when}.` : ''}${n ? ` Added ${n} purchase${n === 1 ? '' : 's'} from alerts since Bearings opened.` : ''}`;
+}
+export const banks = BANKS;
+export const alertLabel = LABEL;
+export const alertFilter = filterSearch;

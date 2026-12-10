@@ -84,6 +84,23 @@ returns to; it hands the key to Bearings and closes. `js/gcal.js` turns events i
 form and back and decides what changes where (the later change wins); `js/google.js` signs in
 and syncs. While the Google project is in Testing, only its test users can connect.
 
+## Bank alerts
+
+Settings can also read the emails a bank sends for each card purchase (First Fed and ICCU, which
+word them the same way: "Posted charge for $53.00 on 12/08 15:59 CST at Venmo, ... for your
+Debit card ending in ..."). A Gmail filter puts a label called "Bearings" on the banks' mail;
+while Bearings is open, about once a minute, each new alert with that label becomes a
+transaction in the account chosen for that bank, and is sorted like any other. Denied charges
+and other mail are skipped; only the date, amount and place are kept, never card digits. When a
+bank file is imported later, its copy of each purchase (same account and amount, dated from a
+day before to four days after) replaces the alert's copy and keeps its category.
+
+It asks Google for `gmail.metadata` only (labels, headers and the preview line, never the
+emails themselves), which can't search mail, hence the label. The alert is read from Gmail's
+preview line, which can stop partway, so the place may be cut short. `js/alerts.js` reads alerts
+and matches them to file transactions; `js/google.js` fetches them. The ids of emails already
+read are kept on the device, outside the encrypted records.
+
 ## How your data is protected
 
 - Every record is encrypted with AES-GCM-256 before it's written to the browser's storage.
@@ -99,7 +116,7 @@ and syncs. While the Google project is in Testing, only its test users can conne
 - Backups are the same encrypted records and wrapped keys, so a backup file is as
   safe as the device's own copy.
 - The page's content security policy refuses scripts and styles from any other site, and
-  connections to any but the sync server and Google Calendar. There are no analytics.
+  connections to any but the sync server and Google. There are no analytics.
 - Google Calendar sync, when it's on, keeps the Bearings calendar's events unencrypted in
   Google, like any Google calendar.
 - Sync sends each record exactly as it's encrypted on the device. The server can see how

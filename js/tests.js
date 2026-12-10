@@ -30,6 +30,7 @@ import {
 import {
   googleId, bearingsId, toRrule, fromRrule, canonEvent, canonFromGoogle, googleEvent, googleTask, plan as gplan, groupListing, instanceId,
 } from './gcal.js';
+import { parseAlert, bankOf, filterSearch, unentity, reconcile, alreadyThere } from './alerts.js';
 import { moneyPicture, checkPurchase, fitsOn, findPay, suggestWeekly } from './afford.js';
 
 const results = [];
@@ -760,6 +761,29 @@ async function sendToLive(route, body) {
   eq('task done: ticked in Google', p.toGoogle[0]?.body.summary, '✓ Call bank');
   p = gplan({ ...base, events: [], tasks: [], google: new Map([[gt.gid, gt]]), map: {} });
   eq('task gone from Bearings: taken off Google', p.deleteGoogle, [gt.gid]);
+}
+
+/* ---------- Bank alerts ---------- */
+{
+  const ff = 'Dear LEINAN MASON T, The following alert has been triggered based on the alerting options you have selected. Posted charge for $53.00 on 12/08 15:59 CST at Venmo, New York, NY 10014 for your Debit card ending in *3128. Thank you, First Fed Bank';
+  eq('alert: a posted charge', parseAlert(ff, '2026-12-08'), { posted: true, amount: -5300, date: '2026-12-08', description: 'Venmo, New York, NY' });
+  eq('alert: a credit comes in', parseAlert('Posted credit for $1,044.22 on 12/08 15:19 CST at Venmo, New York City, NY 10014 for your Debit card ending in *3128.', '2026-12-08').amount, 104422);
+  eq('alert: denied is marked', parseAlert('| --- # ###### Denied charge for $19.99 on 12/04 02:56 CST at PAYPAL *ITCH IO, 6316811337, CA. Denied due to Insufficient Funds for Debit card ending in 0558. |', '2026-12-04').posted, false);
+  eq('alert: phone numbers and zips left out', parseAlert('Denied charge for $10.93 on 12/09 13:34 CST at Crunchyroll, +14157963560, TX 75019. Denied due to Insufficient Funds for your Debit card ending in *3128.', '2026-12-09').description, 'Crunchyroll, TX');
+  eq('alert: last year\'s date read in January', parseAlert('Posted charge for $5.00 on 12/31 23:10 CST at Taj Grocery, Moscow, ID for your Debit card ending in 1', '2027-01-02').date, '2026-12-31');
+  eq('alert: not an alert', parseAlert('Your Venmo instant transfer has been sent', '2026-12-08'), null);
+  eq('alert: which bank', [bankOf('First Fed Bank <askus@ourfirstfed.com>')?.name, bankOf('no_reply@iccu.com')?.name, bankOf('x@not-iccu.com'), bankOf('a@mail.iccu.com')?.name], ['First Fed', 'ICCU', null, 'ICCU']);
+  eq('alert: the Gmail filter', filterSearch(), 'from:(ourfirstfed.com OR iccu.com)');
+  eq('alert: a preview line that stops partway', parseAlert(unentity('Dear TEST, The following alert has been triggered based on the alerting options you have selected. Posted charge for $7.25 on 12/08 15:59 CST at Joe&#39;s Diner &amp; Bar, Moscow, ID 83843 for your Debit'), '2026-12-08'), { posted: true, amount: -725, date: '2026-12-08', description: "Joe's Diner & Bar, Moscow, ID" });
+  eq('alert: a preview line cut inside the place', parseAlert('Posted charge for $3.00 on 12/08 15:59 CST at Some Very Long Store Na', '2026-12-08').description, 'Some Very Long Store Na');
+  const al = { id: 'al1', accountId: 'chk', date: '2026-12-08', amount: -5300, description: 'Venmo, New York, NY', source: 'alert', categoryId: 'mc-11', sortedBy: 'hand' };
+  const file = { id: 'f1', accountId: 'chk', date: '2026-12-09', amount: -5300, description: 'VENMO *James Lei POS', source: 'csv', categoryId: null, sortedBy: null };
+  const other = { id: 'f2', accountId: 'sav', date: '2026-12-09', amount: -5300, description: 'X', source: 'csv' };
+  const r = reconcile([al, file, other]);
+  eq('the bank file\'s copy replaces the alert, keeping its category', [r.remove.map((t) => [t.id, t.deleted]), r.update.map((t) => [t.id, t.categoryId, t.sortedBy, t.replacedAlert])], [[['al1', true]], [['f1', 'mc-11', 'hand', 'al1']]]);
+  eq('a file copy too far apart is not the same purchase', reconcile([al, { ...file, date: '2026-12-20' }]).remove.length, 0);
+  eq('one file copy for one alert', reconcile([al, { ...al, id: 'al2' }, file]).remove.length, 1);
+  eq('an alert already in from a file is skipped', [alreadyThere({ ...al, source: undefined }, [file]), alreadyThere({ ...al, amount: -100 }, [file])], [true, false]);
 }
 
 // Report

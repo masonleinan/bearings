@@ -76,6 +76,40 @@ function googleBlock() {
               `<button class="btn primary" data-action="set-google-on">Connect</button>`)}
       </ul>
       <p class="hint">Bearings can only see and change the calendar it makes, not your others. Events go straight between this browser and Google; your sync server never sees them. Tasks changed in Google are put back: change them here.</p>
+    </section>
+    ${alertsBlock()}`;
+}
+
+const filterSteps = () => `<details class="filter-steps"><summary>Set up the Gmail filter first</summary>
+  <ol class="steps">
+    <li>In Gmail on a computer, click the search options button at the right end of the search box.</li>
+    <li>In <b>From</b>, put <code>${esc(google.alertFilter().replace(/^from:/, ''))}</code> and click <b>Create filter</b>.</li>
+    <li>Tick <b>Apply the label</b>, choose <b>New label...</b>, name it <code>${esc(google.alertLabel)}</code>, then tick <b>Also apply filter to matching conversations</b> and click <b>Create filter</b>.</li>
+  </ol>
+  <p class="hint">The emails stay in your inbox as before; the label just marks them for Bearings.</p></details>`;
+
+function alertsBlock() {
+  const on = google.alertsOn();
+  const a = google.alertSettings();
+  const signedIn = google.hasKey('https://www.googleapis.com/auth/gmail.metadata');
+  const accts = state.accounts.filter((x) => !x.deleted);
+  const where = on
+    ? google.banks.map((b) => `${esc(b.name)} alerts go to ${esc(accts.find((x) => x.id === a.accounts?.[b.domain])?.name || 'no account (skipped)')}`).join('. ')
+    : '';
+  return `<section class="block">
+      <h2>Bank alerts</h2>
+      <p class="set-note ${on && (!signedIn || google.status().alertProblem) ? 'is-warn' : ''}" id="alerts-state">${esc(google.describeAlerts())}</p>
+      <ul class="set-list">
+        ${on
+          ? `${signedIn ? '' : row('Sign in again', 'Google lets Bearings in for an hour at a time, and not after reloading.',
+              `<button class="btn primary" data-action="set-google-sync">Sign in to Google</button>`)}
+            ${row('Where they go', `${where}.`, `<button class="btn" data-action="set-alerts-on">Change</button>`)}
+            ${row('Turn off', 'Stops reading alerts. Purchases already added stay.', `<button class="btn" data-action="set-alerts-off">Turn off</button>`)}`
+          : row('Read bank alerts from Gmail', 'Your bank emails you about each card purchase. While Bearings is open, it reads those emails and adds each purchase right away, so you only need to import a bank file now and then.',
+              `<button class="btn primary" data-action="set-alerts-on" ${accts.length ? '' : 'disabled'}>Turn on</button>`)}
+      </ul>
+      ${filterSteps()}
+      <p class="hint">Google lets Bearings see your Gmail's labels, senders, subjects and preview lines, not the emails themselves. Bearings only looks at mail with the ${esc(google.alertLabel)} label, and keeps only each purchase's date, amount and place, not card numbers. Your sync server never sees any of it. When you import a bank file, its copy of each purchase replaces the alert's.</p>
     </section>`;
 }
 
@@ -422,7 +456,7 @@ onAction('form:set-sync-off', async (form) => {
 /* ---------- Google Calendar ---------- */
 
 const googleConnect = async (el, first) => {
-  const signing = google.connect(); // opens Google's window now, while it's still the click
+  const signing = first ? google.connect() : google.reconnect(); // opens Google's window now, while it's still the click
   el.disabled = true;
   try {
     await signing;
@@ -442,7 +476,43 @@ onAction('set-google-sync', async (el) => {
   el.disabled = true;
   await google.syncNow();
   el.disabled = false;
-  toast(google.status().problem ? google.describe() : 'Synced with Google Calendar');
+  toast(google.status().problem ? google.describe() : 'Synced with Google');
+});
+
+onAction('set-alerts-on', () => {
+  const a = google.alertSettings();
+  const accts = state.accounts.filter((x) => !x.deleted && x.kind !== 'cash');
+  const pick = (b) => {
+    const chosen = a?.accounts?.[b.domain] ?? accts.find((x) => b.guess.test(x.name) && x.kind === 'checking')?.id ?? accts.find((x) => b.guess.test(x.name))?.id ?? '';
+    return `<label class="field"><span class="label">${esc(b.name)} alerts go to</span>
+      <select name="acct-${esc(b.domain)}"><option value="">Skip ${esc(b.name)} alerts</option>${accts.map((x) => `<option value="${esc(x.id)}" ${x.id === chosen ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></label>`;
+  };
+  openDialog(`<form class="editor" data-form="set-alerts-on" novalidate>
+    ${dialogHead(google.alertsOn() ? 'Where bank alerts go' : 'Read bank alerts from Gmail?')}
+    ${google.banks.map(pick).join('')}
+    ${google.alertsOn() ? '' : `<p class="confirm-text">A Google window opens. Google will ask to let Bearings see your email's metadata (labels and headers, not the emails themselves). Bearings only looks at mail with the ${esc(google.alertLabel)} label, from a week ago on.</p>${filterSteps()}`}
+    ${dialogFoot(google.alertsOn() ? 'Save' : 'Turn on')}
+  </form>`);
+});
+
+onAction('form:set-alerts-on', async (form) => {
+  const accounts = Object.fromEntries(google.banks.map((b) => [b.domain, form.elements[`acct-${b.domain}`].value || null]));
+  if (!Object.values(accounts).some(Boolean)) return setError(form, 'Pick an account for at least one bank.');
+  const was = google.alertsOn();
+  const working = was ? null : google.alertsConnect(accounts); // opens Google's window while it's still the click
+  const plainly = (err) => { throw Object.assign(new Error(google.problemText(err)), { plain: true }); };
+  const ok = await busy(form, was ? 'Saving...' : 'Connecting...', () => (working ? working.catch(plainly) : google.saveAlertAccounts(accounts)));
+  if (ok) {
+    closeDialog();
+    toast(was ? 'Saved' : 'Bank alerts turned on');
+    rerender();
+  }
+});
+
+onAction('set-alerts-off', async () => {
+  await google.alertsOff();
+  toast('Bank alerts turned off');
+  rerender();
 });
 
 onAction('set-google-off', () => {

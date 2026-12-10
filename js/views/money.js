@@ -2,6 +2,7 @@
 // Files are read here on the device; only each transaction's date, amount and description are kept.
 
 import { state, save, saveMany, live, stableId } from '../store.js';
+import { reconcile } from '../alerts.js';
 import {
   KINDS, kindName, fmtMoney, fmtSigned, parseMoney, readCsv, findHeader, guessColumns, guessFromRows, csvItems,
   isOfx, readOfx, idTexts, planImport, csvBalance, dateSpan,
@@ -272,7 +273,8 @@ function txnDialog(t) {
     <p class="hint" data-show="transfer">Transfers between your accounts count as neither income nor spending.</p>
     <label class="opt" data-show="learn"><input type="checkbox" name="learn" checked><span class="learn-text"></span></label>
     ${t && t.source === 'auto' ? `<p class="hint">Added for you as the other side of a transfer.</p>` : ''}
-    ${t && t.source && t.source !== 'hand' && t.source !== 'auto' ? `<p class="hint">From a bank file. Importing the same file again won't bring back a deleted one or undo your edits.</p>` : ''}
+    ${t && t.source === 'alert' ? `<p class="hint">From your bank's email alert. When you import a bank file, its copy of this purchase replaces this one and keeps the category.</p>` : ''}
+    ${t && t.source && t.source !== 'hand' && t.source !== 'auto' && t.source !== 'alert' ? `<p class="hint">From a bank file. Importing the same file again won't bring back a deleted one or undo your edits.</p>` : ''}
     <p class="form-error" role="alert"></p>
     <footer class="editor-actions">
       ${t ? '<button type="button" class="btn ghost danger" data-role="delete">Delete</button>' : ''}
@@ -522,7 +524,7 @@ function importDialog(fileName, read) {
     if (!isNew && r.items.length) {
       const accountId = f.account.value;
       ids = await Promise.all(idTexts(accountId, r.items, read.source).map((x) => stableId('tx', x)));
-      existing = state.transactions.filter((t) => t.accountId === accountId);
+      existing = state.transactions.filter((t) => t.accountId === accountId && t.source !== 'alert');
     }
     if (mine !== version) return;
     plan = isNew ? { add: r.items, already: 0 } : planImport(r.items, ids, existing);
@@ -562,7 +564,7 @@ function importDialog(fileName, read) {
         let acct = isNew ? null : account(f.account.value);
         if (isNew) acct = await save('accounts', { name, kind: f.newKind.value, balance: null, lastImportAt: null, fileKeys: [], csv: null }, { quiet: true });
         const ids = await Promise.all(idTexts(acct.id, r.items, read.source).map((x) => stableId('tx', x)));
-        const { add, already } = planImport(r.items, ids, state.transactions.filter((t) => t.accountId === acct.id));
+        const { add, already } = planImport(r.items, ids, state.transactions.filter((t) => t.accountId === acct.id && t.source !== 'alert'));
         const now = Date.now();
         await saveMany('transactions', add.map((t) => ({
           id: t.id, accountId: acct.id, date: t.date, amount: t.amount, description: t.description,
@@ -577,6 +579,12 @@ function importDialog(fileName, read) {
         }
         await save('accounts', next);
         await sortAll();
+        // The bank's copy of a purchase replaces the copy from its email alert.
+        const { remove, update } = reconcile(state.transactions);
+        if (remove.length) {
+          await saveMany('transactions', [...remove, ...update]);
+          await sortAll();
+        }
         closeDialog();
         if (!add.length) return `Nothing new for ${acct.name}: all ${plural(already, 'transaction')} were already there`;
         const newIds = new Set(add.map((t) => t.id));
