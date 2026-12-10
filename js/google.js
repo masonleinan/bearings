@@ -293,52 +293,71 @@ function messageText(msg) {
 
 export const alertCounts = { added: 0, skipped: 0 };
 
+const PER_CHECK = 25; // emails opened per check at most; the rest wait for the next one
+const GAP = 250; // ms between them: Gmail also limits how fast one person's mail is read
+const PAUSE = 5 * 60000; // after Gmail says to slow down
+let pausedUntil = 0;
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const slowDown = (err) => err.status === 429 || (err.status === 403 && /rate|quota/i.test(err.said || ''));
+
 async function alertsOnce() {
+  if (Date.now() < pausedUntil) return;
   const a = alertSettings();
   const since = [addDays(todayKey(), -30), a.since || addDays(todayKey(), -LOOK_BACK)].sort()[1];
   const seenRec = (await db.get('sync', SEEN_ID).catch(() => null)) || { id: SEEN_ID, ids: [] };
   const seen = new Set(seenRec.ids);
-  const labels = (await call('GET', '/labels', null, GMAIL)).labels || [];
-  const label = labels.find((l) => l.name.toLowerCase() === LABEL.toLowerCase());
-  if (!label) throw new GoogleError('no-label');
-  // Newest first, a page at a time: a page with nothing new stops it.
-  const ids = [];
-  let page = '';
-  for (let i = 0; i < 5; i++) {
-    const q = new URLSearchParams({ labelIds: label.id, maxResults: '50', ...(page ? { pageToken: page } : {}) });
-    const data = await call('GET', `/messages?${q}`, null, GMAIL);
-    const got = (data.messages || []).map((m) => m.id);
-    ids.push(...got);
-    if (!data.nextPageToken || got.every((mid) => seen.has(mid))) break;
-    page = data.nextPageToken;
-  }
   const fresh = [];
-  for (const mid of ids) {
-    if (seen.has(mid)) continue;
-    const id = await store.stableId('alert', mid);
-    if (store.state.transactions.some((t) => t.id === id)) { seen.add(mid); continue; } // read on another device
-    const msg = await call('GET', `/messages/${mid}?format=full`, null, GMAIL);
-    seen.add(mid);
-    if (Number(msg.internalDate) < Date.parse(`${since}T00:00`)) continue; // from before alerts were on
-    const from = (msg.payload?.headers || []).find((h) => /^from$/i.test(h.name))?.value;
-    const bank = bankOf(from);
-    const accountId = bank && a.accounts?.[bank.domain];
-    if (!accountId || !store.state.accounts.some((x) => x.id === accountId && !x.deleted)) continue;
-    const received = todayKey(new Date(Number(msg.internalDate) || Date.now()));
-    const found = messageText(msg).map((t) => parseAlert(t, received)).find(Boolean);
-    if (!found || !found.posted) continue; // not a purchase alert, or a denied one
-    const t = { id, accountId, date: found.date, amount: found.amount, description: found.description };
-    if (alreadyThere(t, [...store.state.transactions, ...fresh])) { alertCounts.skipped++; continue; }
-    fresh.push({ ...t, source: 'alert', importedAt: Date.now(), categoryId: null, note: '' });
+  try {
+    const labels = (await call('GET', '/labels', null, GMAIL)).labels || [];
+    const label = labels.find((l) => l.name.toLowerCase() === LABEL.toLowerCase());
+    if (!label) throw new GoogleError('no-label');
+    // Only the label's mail from the day alerts start (the filter can label years of old mail),
+    // newest first. A page with nothing new stops it.
+    const ids = [];
+    let page = '';
+    for (let i = 0; i < 5; i++) {
+      const q = new URLSearchParams({ labelIds: label.id, q: `after:${addDays(since, -1).replace(/-/g, '/')}`, maxResults: '50', ...(page ? { pageToken: page } : {}) });
+      const data = await call('GET', `/messages?${q}`, null, GMAIL);
+      const got = (data.messages || []).map((m) => m.id);
+      ids.push(...got);
+      if (!data.nextPageToken || got.every((mid) => seen.has(mid))) break;
+      page = data.nextPageToken;
+    }
+    let opened = 0;
+    for (const mid of ids.reverse()) { // oldest first, so a check that stops early leaves the newest for next time
+      if (seen.has(mid)) continue;
+      const id = await store.stableId('alert', mid);
+      if (store.state.transactions.some((t) => t.id === id)) { seen.add(mid); continue; } // read on another device
+      if (opened >= PER_CHECK) break; // the rest next check
+      if (opened++) await wait(GAP);
+      const msg = await call('GET', `/messages/${mid}?format=full`, null, GMAIL);
+      seen.add(mid);
+      if (Number(msg.internalDate) < Date.parse(`${since}T00:00`)) continue; // from before alerts were on
+      const from = (msg.payload?.headers || []).find((h) => /^from$/i.test(h.name))?.value;
+      const bank = bankOf(from);
+      const accountId = bank && a.accounts?.[bank.domain];
+      if (!accountId || !store.state.accounts.some((x) => x.id === accountId && !x.deleted)) continue;
+      const received = todayKey(new Date(Number(msg.internalDate) || Date.now()));
+      const found = messageText(msg).map((t) => parseAlert(t, received)).find(Boolean);
+      if (!found || !found.posted) continue; // not a purchase alert, or a denied one
+      const t = { id, accountId, date: found.date, amount: found.amount, description: found.description };
+      if (alreadyThere(t, [...store.state.transactions, ...fresh])) { alertCounts.skipped++; continue; }
+      fresh.push({ ...t, source: 'alert', importedAt: Date.now(), categoryId: null, note: '' });
+    }
+  } catch (err) {
+    if (slowDown(err)) { pausedUntil = Date.now() + PAUSE; err.code = 'slow-down'; }
+    throw err;
+  } finally {
+    // Keep what was read, even when a check stops partway.
+    if (fresh.length) {
+      await store.saveMany('transactions', fresh);
+      alertCounts.added += fresh.length;
+      const { sortAll } = await import('./views/budget.js');
+      await sortAll();
+    }
+    seenRec.ids = [...seen].slice(-2000);
+    await db.put('sync', seenRec);
   }
-  if (fresh.length) {
-    await store.saveMany('transactions', fresh);
-    alertCounts.added += fresh.length;
-    const { sortAll } = await import('./views/budget.js');
-    await sortAll();
-  }
-  seenRec.ids = [...seen].slice(-2000);
-  await db.put('sync', seenRec);
 }
 
 /* ---------- Connecting, and keeping it going ---------- */
@@ -434,6 +453,7 @@ export function describeAlerts() {
   if (!hasKey(GMAIL_SCOPE)) return 'On, but this device needs to sign in to Google again to read new alerts.';
   if (last.problem === 'offline') return "Can't reach Gmail right now. Bearings will try again.";
   if (last.alertProblem === 'no-label') return `There's no Gmail label called ${LABEL} yet. Make the Gmail filter below, then Bearings will find it.`;
+  if (last.alertProblem === 'slow-down') return 'Gmail asked Bearings to slow down. It will check again in a few minutes.';
   if (last.alertProblem) return `The last check for alerts didn't finish. Bearings will try again.${last.alertDetail ? ` ${last.alertDetail}.` : ''}`;
   const when = last.at ? new Date(last.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : null;
   const n = alertCounts.added;
