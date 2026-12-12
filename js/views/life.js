@@ -5,7 +5,7 @@ import { state, save, saveMany, stableId } from '../store.js';
 import {
   ABOUT, TYPES, LIMITS, aboutSection, aboutBySection, frameworkGroups, frameworkError, typeOf, cleanText, cleanName, updatedWord,
   HORIZONS, LIMITS_PLAN, horizonOf, above, periodLabel, periodChoices, periodEnded, carriedPeriod, livePlans, activePlans, plansAt,
-  planError, planGaps, plansOnFramework, taskProgress, withPlan,
+  planError, planGaps, plansOnFramework, taskProgress, withPlan, frameworkChanged, changedUnder,
 } from '../life.js';
 import { ruleOf } from '../repeat.js';
 import { fmtMoney } from '../money.js';
@@ -119,6 +119,7 @@ function planCard(p, today) {
   const fws = (p.frameworkIds || []).map(fwName).filter(Boolean);
   const parent = p.parentId ? planTitle(p.parentId) : null;
   const ended = periodEnded(p, today);
+  const changed = changedUnder(p, state.life.filter((r) => !r.deleted && r.kind === 'framework'));
   return `<li class="plan-card${ended ? ' is-ended' : ''}">
     <header class="plan-head">
       <div><h4>${esc(p.title)}</h4><span class="plan-when">${esc(periodLabel(p))}</span></div>
@@ -128,6 +129,11 @@ function planCard(p, today) {
     ${parent ? `<p class="plan-meta"><span class="label">Serves</span> ${esc(parent)}</p>` : ''}
     <p class="plan-meta">${fws.length ? `<span class="label">From</span> ${fws.map(esc).join(' · ')}` : '<span class="plan-warn">Not built from a framework yet</span>'}</p>
     ${linkedList(p, today.slice(0, 7))}
+    ${changed.length ? `<div class="plan-review" role="group" aria-label="${esc(`Check it still fits: ${p.title}`)}">
+      <span>You changed ${esc(changed.map((f) => f.name).join(' and '))}. Does this plan still fit?</span>
+      <button class="btn small" data-action="plan-fits" data-id="${esc(p.id)}">Still fits</button>
+      <button class="btn small ghost" data-action="plan-edit" data-id="${esc(p.id)}">Edit it</button>
+    </div>` : ''}
     ${ended ? `<div class="plan-review" role="group" aria-label="${esc(`Its time is over: ${p.title}`)}">
       <span>Its ${p.horizon === '1m' ? 'month' : 'year'} is over.</span>
       <button class="btn small" data-action="plan-close" data-id="${esc(p.id)}" data-value="done">Mark done</button>
@@ -144,6 +150,7 @@ function plansBlock(ctx) {
   const notes = [];
   if (gaps.ended.length) notes.push(`${gaps.ended.length} plan${gaps.ended.length === 1 ? '\'s' : 's\''} time is over: mark ${gaps.ended.length === 1 ? 'it' : 'each'} done, carry it on, or drop it.`);
   if (gaps.noFramework.length) notes.push(`${gaps.noFramework.length} plan${gaps.noFramework.length === 1 ? ' isn\'t' : 's aren\'t'} built from a framework yet.`);
+  if (gaps.recheck.length) notes.push(`${gaps.recheck.length} plan${gaps.recheck.length === 1 ? ' is' : 's are'} built on a framework you changed: check ${gaps.recheck.length === 1 ? 'it still fits' : 'each still fits'}.`);
   if (gaps.unused.length && activePlans(state.life).length) notes.push(`No plan uses ${gaps.unused.map((f) => f.name).join(', ')} yet.`);
   return `<section class="block" aria-labelledby="h-plans">
     <div class="block-head">
@@ -225,7 +232,7 @@ function frameworkDialog(f) {
     ${f ? (() => {
       const on = plansOnFramework(state.life, f.id);
       return on.length ? `<div class="field"><span class="label">Plans built on this</span>
-        <p class="hint">If you change what it means, check these still fit.</p>
+        <p class="hint">If you change it, these show under Needs a look so you can check each still fits.</p>
         <ul class="plan-links">${on.map((p) => `<li><span>${esc(p.title)}</span><span class="hint">${esc(periodLabel(p))}</span></li>`).join('')}</ul></div>` : '';
     })() : ''}
     <p class="form-error" role="alert"></p>
@@ -252,10 +259,13 @@ function frameworkDialog(f) {
     };
     const problem = frameworkError(draft);
     if (problem) return showError(form, problem);
+    const changed = f && frameworkChanged(f, draft);
+    const toCheck = changed ? plansOnFramework(state.life, f.id).length : 0;
     await withUndo(async () => {
-      await save('life', { ...(f || { kind: 'framework' }), ...draft });
+      await save('life', { ...(f || { kind: 'framework' }), ...draft, ...(changed ? { changedAt: Date.now() } : {}) });
       closeDialog();
-      return f ? `Saved ${draft.name}` : `Added ${draft.name}`;
+      if (!f) return `Added ${draft.name}`;
+      return toCheck ? `Saved ${draft.name}. ${toCheck === 1 ? '1 plan' : `${toCheck} plans`} built on it to check, under My plans` : `Saved ${draft.name}`;
     });
   });
   wireDelete(d.querySelector('[data-role="delete"]'), async () => {
@@ -284,6 +294,15 @@ onAction('plan-close', async (el) => {
   await withUndo(async () => {
     await save('life', { ...p, status, closedAt: Date.now() });
     return status === 'done' ? `Done: ${p.title}` : `Dropped: ${p.title}`;
+  });
+});
+
+onAction('plan-fits', async (el) => {
+  const p = findPlanRec(el.dataset.id);
+  if (!p) return;
+  await withUndo(async () => {
+    await save('life', { ...p, checkedAt: Date.now() });
+    return `${p.title} still fits`;
   });
 });
 
@@ -385,7 +404,7 @@ function planDialog(p) {
     if (problem) return showError(form, problem);
     const picked = new Set([...form.querySelectorAll('input[name="link"]:checked')].map((x) => x.value));
     await withUndo(async () => {
-      const saved = await save('life', { ...(p || { kind: 'plan' }), ...draft });
+      const saved = await save('life', { ...(p || { kind: 'plan' }), ...draft, checkedAt: Date.now() });
       const changedTasks = tasks.filter((t) => has(t) !== picked.has(`t:${t.id}`) || (!p && picked.has(`t:${t.id}`)))
         .map((t) => withPlan(t, saved.id, picked.has(`t:${t.id}`)));
       const changedMoney = money.filter((m) => has(m) !== picked.has(`m:${m.id}`) || (!p && picked.has(`m:${m.id}`)))

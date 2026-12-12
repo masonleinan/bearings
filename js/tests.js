@@ -35,7 +35,7 @@ import {
 import { parseAlert, bankOf, filterSearch, unentity, reconcile, alreadyThere } from './alerts.js';
 import { senderName, gmailLabelLink, cleanLabel, unreadText } from './school.js';
 import { groupOf, cleanField, recordTitle, spanWord, recordError, recordsIn, historyGaps, historyCheck, gapWord, masked, copied } from './records.js';
-import { cleanText, cleanName, aboutBySection, frameworkGroups, frameworkError, updatedWord, periodLabel, periodChoices, periodEnded, carriedPeriod, plansAt, planError, planGaps, taskProgress, withPlan } from './life.js';
+import { cleanText, cleanName, aboutBySection, frameworkGroups, frameworkError, updatedWord, periodLabel, periodChoices, periodEnded, carriedPeriod, plansAt, planError, planGaps, taskProgress, withPlan, frameworkChanged, changedUnder } from './life.js';
 import { moneyPicture, checkPurchase, fitsOn, findPay, suggestWeekly } from './afford.js';
 
 const results = [];
@@ -866,6 +866,17 @@ async function sendToLive(route, body) {
   const prog = taskProgress('p', tasks, '2026-12', (t) => !!t.repeat);
   eq('task progress: a repeating series counts this month, one-time tasks done or not', prog.map((g) => [g.title, g.repeating, g.doneThisMonth, g.done && !g.open]), [['Workout', true, 2, false], ['Boxes', false, 0, false], ['Sign the lease', false, 1, true]]);
   eq('linking and unlinking a plan keeps other links', [withPlan({ planIds: ['q'] }, 'p', true).planIds, withPlan({ planIds: ['q', 'p'] }, 'p', false).planIds, withPlan({}, 'p', true).planIds], [['q', 'p'], ['q'], ['p']]);
+}
+
+// Plans built on a framework that changed
+{
+  const fw = { id: 'f1', kind: 'framework', type: 'belief', name: 'Keep my word', meaning: 'A', inLife: '' };
+  eq('a framework changes when its words do, not when it is only saved', [frameworkChanged(fw, { ...fw }), frameworkChanged(fw, { ...fw, meaning: 'B' }), frameworkChanged(fw, { ...fw, inLife: undefined })], [false, true, false]);
+  const fws = [{ ...fw, changedAt: 200 }, { id: 'f2', kind: 'framework', name: 'Health', changedAt: 50 }];
+  const plan = (over) => ({ id: 'p', kind: 'plan', frameworkIds: ['f1', 'f2'], createdAt: 100, ...over });
+  eq('changed since the plan was made or last checked', [changedUnder(plan({}), fws).map((f) => f.id), changedUnder(plan({ checkedAt: 300 }), fws), changedUnder(plan({ frameworkIds: ['f2'] }), fws)], [['f1'], [], []]);
+  const recs = [...fws, { id: 'p1', kind: 'plan', horizon: '1y', title: 'Plan', period: '2027', frameworkIds: ['f1'], createdAt: 100, status: 'active' }];
+  eq('needs a look lists plans to re-check', planGaps(recs, '2026-12-12').recheck.map((r) => [r.plan.id, r.fws.map((f) => f.name)]), [['p1', ['Keep my word']]]);
 }
 
 // Records

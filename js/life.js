@@ -145,8 +145,19 @@ export function planError(p) {
   return '';
 }
 
-// What needs a look: plans whose time is over, plans not built from a framework, and
-// frameworks no plan uses yet.
+// Whether a framework's edit changed what it says (its kind, name or words), not only when it was saved.
+export const frameworkChanged = (before, after) =>
+  ['type', 'name', 'meaning', 'inLife'].some((k) => (before?.[k] || '') !== (after?.[k] || ''));
+
+// The frameworks a plan is built on that changed since the plan was last checked against
+// them: when it was made, edited, or marked as still fitting.
+export function changedUnder(plan, fws) {
+  const since = plan.checkedAt || plan.createdAt || 0;
+  return fws.filter((f) => (plan.frameworkIds || []).includes(f.id) && (f.changedAt || 0) > since);
+}
+
+// What needs a look: plans whose time is over, plans not built from a framework, frameworks
+// no plan uses yet, and plans built on a framework that changed since (recheck: [{ plan, fws }]).
 export function planGaps(records, today) {
   const active = activePlans(records);
   const fws = records.filter((r) => !r.deleted && r.kind === 'framework');
@@ -156,6 +167,7 @@ export function planGaps(records, today) {
     ended: active.filter((p) => periodEnded(p, today)),
     noFramework: active.filter((p) => !(p.frameworkIds || []).some((id) => fwIds.has(id))),
     unused: fws.filter((f) => !used.has(f.id)),
+    recheck: active.map((plan) => ({ plan, fws: changedUnder(plan, fws) })).filter((r) => r.fws.length),
   };
 }
 
