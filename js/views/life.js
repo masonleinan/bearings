@@ -1,7 +1,7 @@
 // Plans: About me (where you are now), Frameworks (what you stand for), and plans at
 // 5 years, 1 year and 1 month built from them, linked to tasks and money goals that exist.
 
-import { state, save, saveMany, stableId } from '../store.js';
+import { state, save, saveMany, stableId, uid } from '../store.js';
 import {
   ABOUT, LAYERS, STATUSES, RETIRE_REASONS, LIMITS, aboutSection, aboutBySection, magnetism, linksOf, cleanLinks, livePieces, activePieces,
   layerOf, layerByKey, statusOf, frameworkError, cleanText, cleanName, updatedWord,
@@ -10,13 +10,13 @@ import {
   planError, planGaps, plansOnFramework, taskProgress, withPlan, frameworkChanged, changedUnder,
 } from '../life.js';
 import { ruleOf } from '../repeat.js';
-import { weeklyQuestion, notesFor, cleanNote, routinesFor, drift } from '../magnetism.js';
+import { weeklyQuestion, notesFor, cleanNote, routinesFor, drift, readPiecesImport, planPiecesImport, IMPORT_MAX } from '../magnetism.js';
 import { moneyCategories } from '../budget.js';
 import { fmtMoney } from '../money.js';
 import { goalShares, goalSaved, plannedHeld } from '../plans.js';
 import { currentBalance } from '../budget.js';
 import { todayKey, fmtShortDate } from '../dates.js';
-import { esc, onAction, openDialog, closeDialog } from '../ui.js';
+import { esc, onAction, openDialog, closeDialog, readFile, toast, errorText } from '../ui.js';
 import { icon } from '../icons.js';
 import { withUndo } from '../undo.js';
 import { closeButton, wireClose, showError, wireDelete } from './money-bits.js';
@@ -167,8 +167,10 @@ function magnetismBlock() {
         <h2 id="h-fw">Magnetism</h2>
         <span class="block-actions">
           ${activePieces(state.life).some((r) => statusOf(r) !== 'open') ? '<button class="btn small" data-action="fw-fit">Does this fit?</button>' : ''}
+          <button class="btn small ghost" data-action="fw-import">Import pieces</button>
           <button class="btn primary small" data-action="fw-add">${icon('plus')}Add a piece</button>
         </span>
+        <input type="file" id="fw-file" accept=".json,application/json" hidden data-change="fw-import-file">
       </div>
       <p class="hint">How Bearings guides you: your root, theology, center, principles and practices, each resting on the one above, with the isms and perspectives behind them. Your plans are built from these.</p>
       ${empty ? '<div class="empty"><p>No pieces yet. Work them out with Claude, then add them here.</p></div>' : ''}
@@ -560,6 +562,70 @@ onAction('fw-restore', async (el) => {
     return `Brought back ${f.name}`;
   });
 });
+
+/* ---------- Importing pieces ---------- */
+
+onAction('fw-import', () => {
+  const input = document.getElementById('fw-file');
+  if (!input) return;
+  input.value = '';
+  input.click();
+});
+
+onAction('change:fw-import-file', async (input) => {
+  const file = input.files?.[0];
+  if (!file) return;
+  if (file.size > IMPORT_MAX) return toast('That file is too big to be a Magnetism file.');
+  let text;
+  try {
+    text = await readFile(file);
+  } catch (err) {
+    return toast(errorText(err));
+  }
+  const read = readPiecesImport(text);
+  if (read.error) return toast(read.error);
+  importDialog(planPiecesImport(state.life, read.data, uid));
+});
+
+function importDialog(plan) {
+  const pieces = [...plan.add.map((r) => ({ r, isNew: true })), ...plan.update.map((r) => ({ r, isNew: false }))];
+  const byLayer = LAYERS.map((l) => ({ l, items: pieces.filter((x) => x.r.layer === l.key) })).filter((g) => g.items.length);
+  const changed = plan.update.filter((r) => r.changedAt && plansOnFramework(state.life, r.id).length);
+  const count = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+  const tag = (x) => {
+    const st = statusOf(x.r);
+    const bits = [x.isNew ? 'new' : 'updates yours', st === 'trying' ? 'trying out' : st === 'open' ? 'open question' : st === 'retired' ? 'taken out' : ''].filter(Boolean);
+    return `<span class="hint">${esc(bits.join(', '))}</span>`;
+  };
+  const d = openDialog(`<form class="editor life-editor" novalidate>
+    <header class="editor-head"><h2 id="dlg-title">Import pieces</h2>${closeButton}</header>
+    ${plan.problems.length ? `<div class="plan-notes fw-drift" role="alert"><b>This file can't be imported yet</b><ul>${plan.problems.map((p) => `<li>${esc(p)}</li>`).join('')}</ul></div>`
+      : `<p>${esc([count(plan.add.length, 'new piece', 'new pieces'), plan.update.length ? `${count(plan.update.length, 'update', 'updates')} to pieces you have (matched by name)` : '', plan.tests.length ? count(plan.tests.length, 'test case', 'test cases') : ''].filter(Boolean).join(', '))}.</p>
+      ${plan.skippedTests ? `<p class="hint">${count(plan.skippedTests, 'test case is', 'test cases are')} already here and will be skipped.</p>` : ''}
+      ${changed.length ? `<p class="hint">${count(changed.length, 'changed piece has', 'changed pieces have')} plans built on ${changed.length === 1 ? 'it' : 'them'}. Those plans will show under Needs a look.</p>` : ''}
+      <div class="fit-list">${byLayer.map((g) => `<div class="fit-group"><h3>${esc(g.l.title)}</h3>${g.items.map((x) => `<div class="fit-row"><span class="fit-name">${esc(x.r.name)} ${tag(x)}</span></div>`).join('')}</div>`).join('')}</div>
+      ${plan.warnings.length ? `<details class="fw-tests"><summary>${count(plan.warnings.length, 'thing', 'things')} left out</summary><ul>${plan.warnings.map((w) => `<li>${esc(w)}</li>`).join('')}</ul></details>` : ''}`}
+    <p class="form-error" role="alert"></p>
+    <footer class="editor-actions">
+      <span class="spacer"></span>
+      <button type="button" class="btn cancel" data-role="close">Cancel</button>
+      ${plan.problems.length ? '' : '<button type="submit" class="btn primary">Import</button>'}
+    </footer>
+  </form>`);
+  const form = d.querySelector('form');
+  wireClose(d);
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (plan.problems.length) return;
+    const all = [...plan.add, ...plan.update, ...plan.tests];
+    if (!all.length) return closeDialog();
+    await withUndo(async () => {
+      await saveMany('life', all);
+      closeDialog();
+      return `Imported ${count(plan.add.length + plan.update.length, 'piece', 'pieces')}${plan.tests.length ? ` and ${count(plan.tests.length, 'test case', 'test cases')}` : ''}`;
+    });
+  });
+}
 
 /* ---------- The weekly question ---------- */
 

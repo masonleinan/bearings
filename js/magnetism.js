@@ -6,7 +6,7 @@
 // they repeat, like planIds), and a piece's strainCats lists money categories that pull
 // against it. Plans already rest on pieces through frameworkIds.
 
-import { livePieces, statusOf, activePlans, LIMITS, cleanText } from './life.js';
+import { livePieces, statusOf, activePlans, LIMITS, cleanText, cleanName, layerByKey, layerOf, frameworkChanged, liveTests, VERDICTS } from './life.js';
 import { ruleOf, occursOn, anchorOf } from './repeat.js';
 import { addDays, startOfWeek, toKey, fromKey, diffDays } from './dates.js';
 
@@ -127,4 +127,134 @@ export function drift({ life, tasks, moneyPlans, transactions }, cats, today) {
     if (routines.length || plans.length || spending) out.push({ piece, routines, plans, spending });
   }
   return out;
+}
+
+/* ---------- Importing pieces from a file ---------- */
+
+// A Magnetism file, as Claude writes it after working pieces out in chat:
+//   { "bearings": "magnetism", "version": 1,
+//     "pieces": [{ "key", "layer", "status", "name", "meaning", "why", "inLife",
+//                  "restsOn": [ref], "comesFrom": [ref], "conflictsWith": [ref], "retiredReason" }],
+//     "tests":  [{ "situation", "decision", "marks": { ref: "fits" | "strains" } }] }
+// A ref is a key from the same file or the name of a piece already in Bearings. A piece
+// whose name matches one already there (ignoring case and spacing) updates it rather than
+// adding a copy, so a file can be imported again after changes. Reading it happens here on
+// the device; nothing is sent anywhere.
+export const IMPORT_MAX = 1_000_000;
+
+export function readPiecesImport(text) {
+  let data;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    return { error: "That file isn't a Magnetism file Bearings can read." };
+  }
+  if (!data || data.bearings !== 'magnetism' || !Array.isArray(data.pieces)) return { error: "That file isn't a Magnetism file Bearings can read." };
+  if (data.version > 1) return { error: 'That file was made for a newer Bearings. Reload Bearings and try again.' };
+  return { data };
+}
+
+const nameKey = (s) => cleanName(s).toLowerCase();
+const STATUS_KEYS = ['adopted', 'trying', 'open', 'retired'];
+
+// What importing would do, without doing it: { add, update, tests, problems, warnings,
+// skippedTests }. add and update are life records ready to save; problems block the import
+// (the file needs fixing), warnings are links or marks left out.
+export function planPiecesImport(records, data, newId, now = Date.now()) {
+  const problems = [];
+  const warnings = [];
+  const live = livePieces(records);
+  const byName = new Map(live.map((r) => [nameKey(r.name), r]));
+  const keyToId = new Map();
+  const seenKeys = new Set();
+  const seenNames = new Set();
+  const drafts = [];
+  data.pieces.forEach((p, i) => {
+    const where = `Piece ${i + 1}${p?.name ? ` (${cleanName(p.name)})` : ''}`;
+    const name = cleanName(p?.name);
+    const layer = layerByKey(p?.layer);
+    const status = STATUS_KEYS.includes(p?.status) ? p.status : 'trying';
+    const meaning = cleanText(p?.meaning, LIMITS.meaning);
+    if (!name) return problems.push(`${where} has no name.`);
+    if (!layer) return problems.push(`${where} has a layer Bearings doesn't know: ${p?.layer}.`);
+    if (status !== 'open' && !meaning) return problems.push(`${where} doesn't say what it says.`);
+    if (seenNames.has(nameKey(name))) return problems.push(`${where} is in the file twice.`);
+    seenNames.add(nameKey(name));
+    const key = String(p.key || name);
+    if (seenKeys.has(key)) return problems.push(`${where} uses the key "${key}" twice.`);
+    seenKeys.add(key);
+    const existing = byName.get(nameKey(name)) || null;
+    const id = existing ? existing.id : newId();
+    keyToId.set(key, id);
+    drafts.push({ p, existing, id, name, layer, status, meaning });
+  });
+  if (problems.length) return { add: [], update: [], tests: [], problems, warnings, skippedTests: 0 };
+
+  const layerOfId = new Map([...live.map((r) => [r.id, layerOf(r)]), ...drafts.map((d) => [d.id, d.layer])]);
+  // A ref is a key in the file, a name in the file, or the name of a piece already there.
+  const fileNames = new Map(drafts.map((d) => [nameKey(d.name), d.id]));
+  const resolve = (ref) => keyToId.get(String(ref)) || fileNames.get(nameKey(ref)) || byName.get(nameKey(ref))?.id || null;
+  const refs = (d, field, label, sourcesOnly = false) => {
+    const out = [];
+    for (const ref of Array.isArray(d.p[field]) ? d.p[field] : []) {
+      const id = resolve(ref);
+      if (!id) warnings.push(`${d.name}: "${ref}" (${label}) isn't in the file or in Magnetism, so it was left out.`);
+      else if (id === d.id) continue;
+      else if (sourcesOnly && !layerOfId.get(id)?.source) warnings.push(`${d.name}: "${ref}" isn't an ism or perspective, so it can't be what it comes from.`);
+      else if (!out.includes(id)) out.push(id);
+    }
+    return out;
+  };
+
+  const add = [];
+  const update = [];
+  for (const d of drafts) {
+    const has = (f) => Object.prototype.hasOwnProperty.call(d.p, f);
+    const fields = {
+      kind: 'framework',
+      layer: d.layer.key,
+      status: d.status,
+      name: d.name,
+      meaning: d.meaning,
+      ...(has('why') || !d.existing ? { why: cleanText(d.p.why, LIMITS.why) } : {}),
+      ...(has('inLife') || !d.existing ? { inLife: cleanText(d.p.inLife, LIMITS.inLife) } : {}),
+      ...(has('restsOn') || !d.existing ? { restsOn: refs(d, 'restsOn', 'rests on') } : {}),
+      ...(has('conflictsWith') || !d.existing ? { conflictsWith: refs(d, 'conflictsWith', 'conflicts with') } : {}),
+      ...(has('comesFrom') || !d.existing ? { sourceIds: d.layer.source ? [] : refs(d, 'comesFrom', 'comes from', true) } : {}),
+    };
+    if (d.status === 'retired') {
+      Object.assign(fields, {
+        retiredReason: cleanName(d.p.retiredReason || '').slice(0, LIMITS.reason) || (d.existing?.retiredReason || 'Taken out'),
+        retiredAt: d.existing?.retiredAt || now,
+        retiredFrom: d.existing?.retiredFrom || 'adopted',
+      });
+    }
+    if (d.existing) {
+      const { type, ...base } = d.existing;
+      const next = { ...base, ...fields };
+      if (frameworkChanged(d.existing, next)) next.changedAt = now;
+      update.push(next);
+    } else {
+      add.push({ id: d.id, ...fields });
+    }
+  }
+
+  const known = new Set(liveTests(records).map((t) => cleanText(t.situation, LIMITS.situation).toLowerCase()));
+  const tests = [];
+  let skippedTests = 0;
+  (Array.isArray(data.tests) ? data.tests : []).forEach((t, i) => {
+    const situation = cleanText(t?.situation, LIMITS.situation);
+    if (!situation) return warnings.push(`Test case ${i + 1} has no situation, so it was left out.`);
+    if (known.has(situation.toLowerCase())) { skippedTests++; return; }
+    known.add(situation.toLowerCase());
+    const marks = {};
+    for (const [ref, v] of Object.entries(t.marks || {})) {
+      const id = resolve(ref);
+      if (!id) warnings.push(`Test case "${situation.slice(0, 40)}": "${ref}" isn't a piece, so its mark was left out.`);
+      else if (VERDICTS.some((x) => x.key === v)) marks[id] = v;
+    }
+    if (!Object.keys(marks).length) return warnings.push(`Test case "${situation.slice(0, 40)}" marks no piece, so it was left out.`);
+    tests.push({ id: newId(), kind: 'test', situation, decision: cleanText(t.decision, LIMITS.decision), marks });
+  });
+  return { add, update, tests, problems, warnings, skippedTests };
 }

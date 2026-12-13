@@ -37,7 +37,7 @@ import { senderName, gmailLabelLink, cleanLabel, unreadText } from './school.js'
 import { groupOf, cleanField, recordTitle, spanWord, recordError, recordsIn, historyGaps, historyCheck, gapWord, masked, copied } from './records.js';
 import { cleanText, cleanName, aboutBySection, magnetism, linksOf, cleanLinks, layerOf, statusOf, frameworkError, cleanMarks, testsFor, fitSummary, testError, updatedWord, periodLabel, periodChoices, periodEnded, carriedPeriod, plansAt, planError, planGaps, taskProgress, withPlan, frameworkChanged, changedUnder } from './life.js';
 import { moneyPicture, checkPurchase, fitsOn, findPay, suggestWeekly } from './afford.js';
-import { weeklyQuestion, notesFor, routinesFor, stalledPlans, spendingFor, drift } from './magnetism.js';
+import { weeklyQuestion, notesFor, routinesFor, stalledPlans, spendingFor, drift, readPiecesImport, planPiecesImport } from './magnetism.js';
 
 const results = [];
 function eq(name, actual, expected) {
@@ -928,6 +928,46 @@ async function sendToLive(route, body) {
 
   const all = drift({ life: [P('disc', { strainCats: ['dine'] }), P('growth', {}), P('gone', { status: 'retired', strainCats: ['dine'] }), plan], tasks: gym, moneyPlans: [], transactions: txns }, cats, '2026-12-29');
   eq('drift lists each held piece with only what\'s drifting', all.map((d) => [d.piece.id, d.routines.length, d.plans.length, !!d.spending]), [['disc', 1, 0, true], ['growth', 0, 1, false]]);
+}
+
+// Importing Magnetism pieces
+{
+  let n = 0;
+  const newId = () => `new${++n}`;
+  const existing = [
+    { id: 'old', kind: 'framework', type: 'moral', name: 'Keep  my word', meaning: 'I do what I say.', createdAt: 1 },
+    { id: 'plan', kind: 'plan', horizon: '1y', title: 'P', period: '2027', frameworkIds: ['old'], status: 'active', createdAt: 1 },
+    { id: 't0', kind: 'test', situation: 'Already here', marks: { old: 'fits' } },
+  ];
+  eq('a file that isn\'t Magnetism is refused', [!!readPiecesImport('nope').error, !!readPiecesImport('{"pieces":[]}').error, !!readPiecesImport('{"bearings":"magnetism","version":2,"pieces":[]}').error, !!readPiecesImport('{"bearings":"magnetism","pieces":[]}').data], [true, true, true, true]);
+  const file = {
+    bearings: 'magnetism', version: 1,
+    pieces: [
+      { key: 'skep', layer: 'ism', status: 'adopted', name: 'Scientific skepticism', meaning: 'Unproven is not false.' },
+      { key: 'reason', layer: 'root', status: 'adopted', name: 'Reason settles questions', meaning: 'Reason wins.', why: 'Because.', comesFrom: ['skep', 'reason', 'Nothing here'] },
+      { key: 'word', layer: 'principles', status: 'adopted', name: 'keep my word', meaning: 'My word is true and kept.', restsOn: ['reason'], comesFrom: ['reason'] },
+      { key: 'pay', layer: 'principles', status: 'retired', name: 'Payback', meaning: 'Deserved suffering.', retiredReason: 'Not enough reason behind it', conflictsWith: ['word'] },
+      { key: 'q', layer: 'theology', status: 'open', name: 'After death?' },
+    ],
+    tests: [
+      { situation: 'A promise to help move', decision: 'Keep it', marks: { word: 'fits', 'Scientific skepticism': 'strains', ghost: 'fits' } },
+      { situation: 'already here', marks: { word: 'fits' } },
+      { situation: 'No marks', marks: { ghost: 'fits' } },
+    ],
+  };
+  const plan = planPiecesImport(existing, file, newId, 1000);
+  eq('import adds new pieces and updates one matched by name', [plan.problems, plan.add.map((r) => r.name), plan.update.map((r) => [r.id, r.name, r.layer, 'type' in r])],
+    [[], ['Scientific skepticism', 'Reason settles questions', 'Payback', 'After death?'], [['old', 'keep my word', 'principles', false]]]);
+  const get = (name) => [...plan.add, ...plan.update].find((r) => r.name === name);
+  eq('refs resolve by key; self, unknown and non-source sources are left out', [get('Reason settles questions').sourceIds, get('keep my word').restsOn, get('keep my word').sourceIds], [['new1'], ['new2'], []]);
+  eq('a changed piece is marked changed, so plans on it get flagged', get('keep my word').changedAt, 1000);
+  eq('a retired piece keeps its reason', [get('Payback').status, get('Payback').retiredReason, get('Payback').retiredAt], ['retired', 'Not enough reason behind it', 1000]);
+  eq('tests: marks by key or name, unknown dropped, ones already there skipped', [plan.tests.map((t) => [t.situation, t.marks]), plan.skippedTests], [[['A promise to help move', { old: 'fits', new1: 'strains' }]], 1]);
+  eq('warnings name what was left out', plan.warnings.length, 5);
+  const bad = planPiecesImport(existing, { bearings: 'magnetism', pieces: [{ name: 'A', layer: 'nowhere', meaning: 'x' }, { name: '', layer: 'root' }, { name: 'B', layer: 'root' }, { name: 'C', layer: 'root', meaning: 'x' }, { name: 'c', layer: 'root', meaning: 'y' }] }, newId);
+  eq('problems block the import', [bad.problems.length, bad.add.length], [4, 0]);
+  const again = planPiecesImport([...existing.filter((r) => r.id !== 'old'), ...plan.add, ...plan.update, ...plan.tests], file, newId, 2000);
+  eq('importing the same file again adds nothing and changes nothing', [again.add.length, again.update.length, again.update.filter((r) => r.changedAt === 2000).length, again.tests.length], [0, 5, 0, 0]);
 }
 
 // Plans at 5 years, 1 year and 1 month
