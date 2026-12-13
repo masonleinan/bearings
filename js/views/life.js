@@ -5,6 +5,7 @@ import { state, save, saveMany, stableId } from '../store.js';
 import {
   ABOUT, LAYERS, STATUSES, RETIRE_REASONS, LIMITS, aboutSection, aboutBySection, magnetism, linksOf, cleanLinks, livePieces, activePieces,
   layerOf, layerByKey, statusOf, frameworkError, cleanText, cleanName, updatedWord,
+  VERDICTS, cleanMarks, testsFor, fitSummary, testError,
   HORIZONS, LIMITS_PLAN, horizonOf, above, periodLabel, periodChoices, periodEnded, carriedPeriod, livePlans, activePlans, plansAt,
   planError, planGaps, plansOnFramework, taskProgress, withPlan, frameworkChanged, changedUnder,
 } from '../life.js';
@@ -57,9 +58,30 @@ function pieceItem(f) {
       ${bits.length ? `<p class="fw-links">${bits.join(' · ')}</p>` : ''}
       ${l.conflicts.length ? `<p class="fw-conflict">Conflicts with ${names(l.conflicts)}</p>` : ''}
       ${source ? '' : `<p class="hint">${n ? `Used by ${n} plan${n === 1 ? '' : 's'}` : 'No plan uses this yet'}</p>`}
+      ${testsBlock(f)}
     </div>
     <button class="btn small ghost" data-action="fw-edit" data-id="${esc(f.id)}" aria-label="${esc(`Edit ${f.name}`)}">Edit</button>
   </li>`;
+}
+
+// A piece's test cases: how often it held up or strained, and each situation.
+function testsBlock(f) {
+  const tests = testsFor(state.life, f.id);
+  const add = `<button class="btn small ghost" data-action="fw-test-add" data-id="${esc(f.id)}">${icon('plus')}Add a test case</button>`;
+  if (!tests.length) return `<div class="fw-tests-empty">${add}</div>`;
+  const strained = tests.filter((t) => t.verdict === 'strains').length;
+  return `<details class="fw-tests">
+    <summary>Tested ${tests.length === 1 ? 'once' : `${tests.length} times`}${strained ? `, <span class="fw-strained">strained ${strained === 1 ? 'once' : `${strained} times`}</span>` : ''}</summary>
+    <ul class="fw-test-list">${tests.map(({ test, verdict }) => `<li class="fw-test is-${verdict}">
+      <div class="fw-test-body">
+        <span class="fw-verdict">${esc(VERDICTS.find((v) => v.key === verdict).held)}</span>
+        <div class="life-text">${paras(test.situation)}</div>
+        ${test.decision ? `<p class="hint">${esc(test.decision)}</p>` : ''}
+      </div>
+      <button class="btn small ghost" data-action="fw-test-edit" data-id="${esc(test.id)}" aria-label="Edit this test case">Edit</button>
+    </li>`).join('')}</ul>
+    ${add}
+  </details>`;
 }
 
 function magnetismBlock() {
@@ -74,7 +96,10 @@ function magnetismBlock() {
   return `<section class="block" aria-labelledby="h-fw">
       <div class="block-head">
         <h2 id="h-fw">Magnetism</h2>
-        <button class="btn primary small" data-action="fw-add">${icon('plus')}Add a piece</button>
+        <span class="block-actions">
+          ${activePieces(state.life).some((r) => statusOf(r) !== 'open') ? '<button class="btn small" data-action="fw-fit">Does this fit?</button>' : ''}
+          <button class="btn primary small" data-action="fw-add">${icon('plus')}Add a piece</button>
+        </span>
       </div>
       <p class="hint">How Bearings guides you: your root, theology, center, principles and practices, each resting on the one above, with the isms and perspectives behind them. Your plans are built from these.</p>
       ${empty ? '<div class="empty"><p>No pieces yet. Work them out with Claude, then add them here.</p></div>' : ''}
@@ -442,6 +467,102 @@ onAction('fw-restore', async (el) => {
     return `Brought back ${f.name}`;
   });
 });
+
+/* ---------- Test cases and "Does this fit?" ---------- */
+
+onAction('fw-fit', () => fitDialog({}));
+onAction('fw-test-add', (el) => {
+  const f = findLife(el.dataset.id);
+  if (f) fitDialog({ piece: f });
+});
+onAction('fw-test-edit', (el) => {
+  const t = state.life.find((r) => r.id === el.dataset.id && !r.deleted && r.kind === 'test');
+  if (t) fitDialog({ test: t });
+});
+
+// One dialog for three ways in: "Does this fit?" (weigh a choice, save it if you like), adding
+// a test case from a piece (that piece marked to start), and editing a saved case.
+function fitDialog({ test = null, piece = null }) {
+  const asking = !test && !piece;
+  const start = test ? cleanMarks(state.life, test.marks) : {};
+  // Pieces to weigh against: those in play and not open questions, plus any already marked.
+  const pieces = livePieces(state.life).filter((r) => (statusOf(r) !== 'retired' && statusOf(r) !== 'open') || start[r.id] || r.id === piece?.id);
+  const byLayer = LAYERS.map((l) => ({ l, items: pieces.filter((r) => layerOf(r).key === l.key) })).filter((g) => g.items.length);
+  const markRow = (r) => {
+    const v = start[r.id] || '';
+    const name = `m_${r.id}`;
+    return `<div class="fit-row" role="radiogroup" aria-label="${esc(r.name)}">
+      <span class="fit-name">${esc(r.name)}${statusOf(r) === 'trying' ? ' <span class="hint">trying out</span>' : ''}</span>
+      <span class="fit-marks">
+        <label class="fit-mark"><input type="radio" name="${esc(name)}" value="" ${v ? '' : 'checked'}><span>Doesn't touch it</span></label>
+        ${VERDICTS.map((x) => `<label class="fit-mark is-${x.key}"><input type="radio" name="${esc(name)}" value="${x.key}" ${v === x.key ? 'checked' : ''}><span>${x.title}</span></label>`).join('')}
+      </span>
+    </div>`;
+  };
+  const title = test ? 'Test case' : piece ? `Test ${piece.name}` : 'Does this fit?';
+  const d = openDialog(`<form class="editor life-editor fit-editor" novalidate>
+    <header class="editor-head"><h2 id="dlg-title">${esc(title)}</h2>${closeButton}</header>
+    <label class="field"><span class="label">${asking ? 'The choice you\'re weighing' : 'The situation or choice'}</span>
+      <textarea name="situation" rows="3" maxlength="${LIMITS.situation}" placeholder="${asking ? 'Take the job that pays more but leaves no time to build things' : 'A friend asks what I think of work I find mediocre'}" ${test ? '' : 'autofocus'}>${esc(test?.situation || '')}</textarea></label>
+    <div class="field"><span class="label">Which pieces it fits or strains</span>
+      <p class="hint">Mark only the pieces it touches.</p>
+      <div class="fit-list">${byLayer.map((g) => `<div class="fit-group"><h3>${esc(g.l.title)}</h3>${g.items.map(markRow).join('')}</div>`).join('')}</div>
+    </div>
+    <div class="fit-summary" aria-live="polite"></div>
+    <label class="field"><span class="label">${asking ? 'What I decided' : 'How it answered'} <span class="opt-tag">optional</span></span>
+      <textarea name="decision" rows="2" maxlength="${LIMITS.decision}">${esc(test?.decision || '')}</textarea></label>
+    <p class="form-error" role="alert"></p>
+    <footer class="editor-actions">
+      ${test ? '<button type="button" class="btn ghost danger" data-role="delete">Delete</button>' : ''}
+      <span class="spacer"></span>
+      <button type="button" class="btn cancel" data-role="close">${asking ? 'Done' : 'Cancel'}</button>
+      <button type="submit" class="btn primary">${asking ? 'Save as a test case' : test ? 'Save' : 'Add'}</button>
+    </footer>
+  </form>`);
+  const form = d.querySelector('form');
+  wireClose(d);
+  if (piece) {
+    const r = form.querySelector(`input[name="${CSS.escape(`m_${piece.id}`)}"][value="fits"]`);
+    if (r) r.checked = true;
+  }
+  const marks = () => Object.fromEntries([...form.querySelectorAll('.fit-row input:checked')].filter((i) => i.value).map((i) => [i.name.slice(2), i.value]));
+  const summary = form.querySelector('.fit-summary');
+  const draw = () => {
+    const sum = fitSummary(state.life, marks());
+    if (!sum.fits.length && !sum.strains.length) { summary.innerHTML = ''; return; }
+    summary.innerHTML = `${sum.fits.length ? `<p><span class="label">Fits</span> ${names(sum.fits)}</p>` : ''}
+      ${sum.strains.length ? `<p class="fw-strained"><span class="label">Strains</span> ${names(sum.strains)}</p>` : ''}
+      ${sum.conflicts.length ? `<p class="hint">${sum.conflicts.map(([a, b]) => `${esc(a.name)} and ${esc(b.name)} already conflict, so this may be a real trade-off between them.`).join(' ')}</p>` : ''}
+      ${!sum.strains.length ? '<p class="hint">Nothing it touches pulls against it.</p>'
+        : sum.strains.some((r) => statusOf(r) === 'adopted') ? '<p class="hint">It strains something you hold. If you go ahead anyway, saving it as a test case shows where a piece may need another look.</p>'
+        : '<p class="hint">It only strains pieces you\'re still trying out.</p>'}`;
+  };
+  form.addEventListener('change', draw);
+  draw();
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const next = {
+      situation: cleanText(form.elements.situation.value, LIMITS.situation),
+      decision: cleanText(form.elements.decision.value, LIMITS.decision),
+      marks: cleanMarks(state.life, marks()),
+    };
+    const problem = testError(next);
+    if (problem) return showError(form, problem);
+    const n = Object.keys(next.marks).length;
+    await withUndo(async () => {
+      await save('life', { ...(test || { kind: 'test' }), ...next });
+      closeDialog();
+      return test ? 'Saved the test case' : `Saved a test case on ${n === 1 ? '1 piece' : `${n} pieces`}`;
+    });
+  });
+  wireDelete(d.querySelector('[data-role="delete"]'), async () => {
+    await withUndo(async () => {
+      await save('life', { ...test, deleted: true });
+      closeDialog();
+      return 'Deleted the test case';
+    });
+  });
+}
 
 /* ---------- Adding and editing a plan ---------- */
 

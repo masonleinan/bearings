@@ -8,6 +8,8 @@
 //   plan       { horizon, title, done, period, parentId, frameworkIds, status, closedAt }
 //              horizon '5y' | '1y' | '1m'; period is the year it's reached by (5y), the year
 //              (1y) or the month (1m); status 'active' | 'done' | 'dropped'.
+//   test       { situation, decision, marks: { pieceId: 'fits' | 'strains' } }  a situation or
+//              choice weighed against Magnetism pieces, kept as a test case on each one marked
 //   record     personal records for forms; see records.js
 // Tasks and money goals or planned expenses link to plans with planIds on their own records,
 // so a repeating task's next copies stay linked.
@@ -48,7 +50,7 @@ export const RETIRE_REASONS = [
   { key: 'other', title: 'Something else' },
 ];
 
-export const LIMITS = { about: 4000, name: 120, meaning: 1500, why: 1500, inLife: 1500, reason: 500 };
+export const LIMITS = { about: 4000, name: 120, meaning: 1500, why: 1500, inLife: 1500, reason: 500, situation: 1500, decision: 1500 };
 
 // Text as typed, with line breaks kept, extra blank lines and trailing spaces taken out.
 export function cleanText(s, max) {
@@ -116,6 +118,52 @@ export function cleanLinks(records, id, draft) {
     conflictsWith: [...new Set(draft.conflictsWith || [])].filter(ok),
     sourceIds: selfSource ? [] : [...new Set(draft.sourceIds || [])].filter((x) => ok(x) && isSource(x)),
   };
+}
+
+/* ---------- Test cases and "Does this fit?" ---------- */
+
+export const VERDICTS = [
+  { key: 'fits', title: 'Fits', held: 'Held up' },
+  { key: 'strains', title: 'Strains', held: 'Strained' },
+];
+export const liveTests = (records) => records.filter((r) => !r.deleted && r.kind === 'test');
+
+// Marks kept clean: only live pieces, only known verdicts.
+export function cleanMarks(records, marks) {
+  const live = new Set(livePieces(records).map((r) => r.id));
+  const out = {};
+  for (const [id, v] of Object.entries(marks || {})) if (live.has(id) && VERDICTS.some((x) => x.key === v)) out[id] = v;
+  return out;
+}
+
+// A piece's test cases, newest first, each with how that piece came out.
+export function testsFor(records, id) {
+  return liveTests(records).filter((t) => (t.marks || {})[id])
+    .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
+    .map((t) => ({ test: t, verdict: t.marks[id] }));
+}
+
+// How a choice comes out against the pieces marked: which it fits and which it strains, in
+// layer order, and any two conflicting pieces it fits one of and strains the other (a hint
+// the choice is a real trade-off between them, not a mistake).
+export function fitSummary(records, marks) {
+  const clean = cleanMarks(records, marks);
+  const order = (r) => LAYERS.findIndex((l) => l.key === layerOf(r).key);
+  const marked = livePieces(records).filter((r) => clean[r.id]).sort((a, b) => order(a) - order(b) || oldestFirst(a, b));
+  const ids = new Set(marked.map((r) => r.id));
+  const pairs = [];
+  for (const r of marked) for (const x of linksOf(records, r.id).conflicts) if (ids.has(x.id) && r.id < x.id && clean[r.id] !== clean[x.id]) pairs.push([r, x]);
+  return {
+    fits: marked.filter((r) => clean[r.id] === 'fits'),
+    strains: marked.filter((r) => clean[r.id] === 'strains'),
+    conflicts: pairs,
+  };
+}
+
+export function testError(t) {
+  if (!cleanText(t.situation, LIMITS.situation)) return 'Describe the situation or choice.';
+  if (!Object.keys(t.marks || {}).length) return 'Mark at least one piece it fits or strains.';
+  return '';
 }
 
 // The checks a piece must pass before it's saved: '' when fine. An open question needs only

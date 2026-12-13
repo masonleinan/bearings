@@ -35,7 +35,7 @@ import {
 import { parseAlert, bankOf, filterSearch, unentity, reconcile, alreadyThere } from './alerts.js';
 import { senderName, gmailLabelLink, cleanLabel, unreadText } from './school.js';
 import { groupOf, cleanField, recordTitle, spanWord, recordError, recordsIn, historyGaps, historyCheck, gapWord, masked, copied } from './records.js';
-import { cleanText, cleanName, aboutBySection, magnetism, linksOf, cleanLinks, layerOf, statusOf, frameworkError, updatedWord, periodLabel, periodChoices, periodEnded, carriedPeriod, plansAt, planError, planGaps, taskProgress, withPlan, frameworkChanged, changedUnder } from './life.js';
+import { cleanText, cleanName, aboutBySection, magnetism, linksOf, cleanLinks, layerOf, statusOf, frameworkError, cleanMarks, testsFor, fitSummary, testError, updatedWord, periodLabel, periodChoices, periodEnded, carriedPeriod, plansAt, planError, planGaps, taskProgress, withPlan, frameworkChanged, changedUnder } from './life.js';
 import { moneyPicture, checkPurchase, fitsOn, findPay, suggestWeekly } from './afford.js';
 
 const results = [];
@@ -855,6 +855,27 @@ async function sendToLive(route, body) {
   const g = planGaps([...recs, ...plans], '2026-12-13');
   eq('a plan resting only on a piece taken out counts as not built on one', g.noFramework.map((p) => p.id), ['pl']);
   eq('unused lists adopted core pieces only', g.unused.map((f) => f.id).sort(), ['growth', 'old', 'reason', 'word']);
+}
+
+// Test cases and "Does this fit?"
+{
+  const P = (id, over) => ({ id, kind: 'framework', name: id, meaning: 'm', createdAt: 1, ...over });
+  const recs = [
+    P('growth', { layer: 'center' }),
+    P('word', { layer: 'principles', conflictsWith: ['kind'] }),
+    P('kind', { layer: 'principles', createdAt: 2 }),
+    P('root', { layer: 'root' }),
+    P('gone', { layer: 'root', deleted: true }),
+    { id: 't1', kind: 'test', situation: 'Mediocre work', marks: { word: 'strains', kind: 'fits', gone: 'fits' }, createdAt: 10 },
+    { id: 't2', kind: 'test', situation: 'Promise to help move', marks: { word: 'fits' }, createdAt: 20 },
+    { id: 't3', kind: 'test', situation: 'Deleted', marks: { word: 'fits' }, createdAt: 30, deleted: true },
+  ];
+  eq('marks keep only live pieces and known verdicts', cleanMarks(recs, { word: 'fits', gone: 'fits', growth: 'maybe', nope: 'strains' }), { word: 'fits' });
+  eq('a piece lists its test cases newest first with its own verdict', testsFor(recs, 'word').map((t) => [t.test.id, t.verdict]), [['t2', 'fits'], ['t1', 'strains']]);
+  const sum = fitSummary(recs, { kind: 'fits', growth: 'fits', word: 'strains', root: 'strains' });
+  eq('fit summary in layer order', [sum.fits.map((r) => r.id), sum.strains.map((r) => r.id)], [['growth', 'kind'], ['root', 'word']]);
+  eq('fit summary notes a trade-off when it fits one of two conflicting pieces and strains the other', [sum.conflicts.map(([a, b]) => [a.id, b.id].sort()), fitSummary(recs, { kind: 'fits', word: 'fits' }).conflicts], [[['kind', 'word']], []]);
+  eq('a test case needs a situation and a mark', [testError({ situation: ' ', marks: { word: 'fits' } }) !== '', testError({ situation: 'x', marks: {} }) !== '', testError({ situation: 'x', marks: { word: 'fits' } })], [true, true, '']);
 }
 
 // Plans at 5 years, 1 year and 1 month

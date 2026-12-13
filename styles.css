@@ -1067,3 +1067,33 @@ body.gated main { display: grid; justify-items: center; align-content: start; pa
 .fw-confirm-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
 .fw-confirm-list .label { display: inline-block; min-width: 8em; }
 .fw-confirm-list .fw-conflict { margin: 0; }
+
+.block-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
+.fw-tests { margin-top: 4px; font-size: .9rem; }
+.fw-tests summary { cursor: pointer; color: var(--ink-2); }
+.fw-tests-empty { margin-top: 2px; }
+.fw-tests-empty .btn, .fw-tests > .btn { padding-left: 0; }
+.fw-strained { color: var(--warn); font-weight: 600; }
+.fw-test-list { list-style: none; margin: 6px 0; padding: 0; display: grid; gap: 6px; }
+.fw-test { display: flex; justify-content: space-between; gap: 10px; padding: 8px 10px; border-left: 3px solid var(--contour-2); background: var(--paper-2); border-radius: 0 8px 8px 0; }
+.fw-test.is-strains { border-left-color: var(--warn); }
+.fw-test-body { min-width: 0; display: grid; gap: 2px; }
+.fw-test-body .hint { margin: 0; }
+.fw-verdict { font-size: .75rem; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: var(--ink-2); }
+.fw-test.is-strains .fw-verdict { color: var(--warn); }
+.fit-list { display: grid; gap: 10px; max-height: 320px; overflow: auto; padding-right: 4px; }
+.fit-group h3 { margin: 0 0 4px; font-size: .8rem; color: var(--ink-2); text-transform: uppercase; letter-spacing: .04em; }
+.fit-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; padding: 5px 0; border-bottom: 1px solid var(--contour); }
+.fit-name { min-width: 0; flex: 1 1 12em; }
+.fit-marks { display: inline-flex; border: 1px solid var(--contour-2); border-radius: 8px; overflow: hidden; }
+.fit-mark { position: relative; }
+.fit-mark input { position: absolute; opacity: 0; inset: 0; margin: 0; cursor: pointer; }
+.fit-mark span { display: block; padding: 4px 10px; font-size: .85rem; color: var(--ink-2); }
+.fit-mark + .fit-mark span { border-left: 1px solid var(--contour-2); }
+.fit-mark input:checked + span { background: var(--ink); color: var(--paper); }
+.fit-mark.is-strains input:checked + span { background: var(--warn); color: var(--paper); }
+.fit-mark input:focus-visible + span { outline: 2px solid var(--focus); outline-offset: -2px; }
+.fit-summary:empty { display: none; }
+.fit-summary { padding: 10px 12px; border: 1px solid var(--contour); border-radius: 10px; display: grid; gap: 4px; }
+.fit-summary p { margin: 0; }
+.fit-summary .label { display: inline-block; min-width: 4.5em; }
