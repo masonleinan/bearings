@@ -2,7 +2,8 @@
 // here (views/life.js draws it). Kept in one store, life, told apart by kind:
 //   about      { section, text }               one per section in ABOUT, written in your words
 //   framework  a Magnetism piece: { layer, status, name, meaning, why, inLife, restsOn,
-//              conflictsWith, sourceIds, retiredReason, retiredAt, retiredFrom, changedAt }.
+//              conflictsWith, sourceIds, strainCats, retiredReason, retiredAt, retiredFrom,
+//              changedAt }. Drift and the weekly question are in magnetism.js.
 //              Older records have a type (belief, moral, ism, perspective) and no layer;
 //              layerOf maps them, so their ids and the plans built on them stay as they are.
 //   plan       { horizon, title, done, period, parentId, frameworkIds, status, closedAt }
@@ -50,7 +51,7 @@ export const RETIRE_REASONS = [
   { key: 'other', title: 'Something else' },
 ];
 
-export const LIMITS = { about: 4000, name: 120, meaning: 1500, why: 1500, inLife: 1500, reason: 500, situation: 1500, decision: 1500 };
+export const LIMITS = { about: 4000, name: 120, meaning: 1500, why: 1500, inLife: 1500, reason: 500, situation: 1500, decision: 1500, reflection: 2000 };
 
 // Text as typed, with line breaks kept, extra blank lines and trailing spaces taken out.
 export function cleanText(s, max) {

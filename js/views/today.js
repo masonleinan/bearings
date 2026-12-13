@@ -15,6 +15,7 @@ import { moneyLine } from './afford.js';
 import { tipsAsk } from './cash.js';
 import * as google from '../google.js';
 import { gmailLabelLink, unreadText } from '../school.js';
+import { weeklyCard } from './life.js';
 
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
@@ -121,6 +122,7 @@ export function render(ctx) {
     ${moneyLine(ctx, { today: true })}
     ${tipsAsk(ctx)}
     ${schoolLine()}
+    ${weeklyCard(ctx.today)}
 
     ${missed.length ? `<section class="block missed" aria-labelledby="h-missed">
       <h2 id="h-missed">Missed</h2>

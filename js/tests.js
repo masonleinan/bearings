@@ -37,6 +37,7 @@ import { senderName, gmailLabelLink, cleanLabel, unreadText } from './school.js'
 import { groupOf, cleanField, recordTitle, spanWord, recordError, recordsIn, historyGaps, historyCheck, gapWord, masked, copied } from './records.js';
 import { cleanText, cleanName, aboutBySection, magnetism, linksOf, cleanLinks, layerOf, statusOf, frameworkError, cleanMarks, testsFor, fitSummary, testError, updatedWord, periodLabel, periodChoices, periodEnded, carriedPeriod, plansAt, planError, planGaps, taskProgress, withPlan, frameworkChanged, changedUnder } from './life.js';
 import { moneyPicture, checkPurchase, fitsOn, findPay, suggestWeekly } from './afford.js';
+import { weeklyQuestion, notesFor, routinesFor, stalledPlans, spendingFor, drift } from './magnetism.js';
 
 const results = [];
 function eq(name, actual, expected) {
@@ -876,6 +877,57 @@ async function sendToLive(route, body) {
   eq('fit summary in layer order', [sum.fits.map((r) => r.id), sum.strains.map((r) => r.id)], [['growth', 'kind'], ['root', 'word']]);
   eq('fit summary notes a trade-off when it fits one of two conflicting pieces and strains the other', [sum.conflicts.map(([a, b]) => [a.id, b.id].sort()), fitSummary(recs, { kind: 'fits', word: 'fits' }).conflicts], [[['kind', 'word']], []]);
   eq('a test case needs a situation and a mark', [testError({ situation: ' ', marks: { word: 'fits' } }) !== '', testError({ situation: 'x', marks: {} }) !== '', testError({ situation: 'x', marks: { word: 'fits' } })], [true, true, '']);
+}
+
+// The weekly question and drift
+{
+  const P = (id, over) => ({ id, kind: 'framework', name: id, meaning: '', createdAt: 1, ...over });
+  const R = (week, pieceId, over) => ({ id: `r${week}${pieceId}`, kind: 'reflection', week, pieceId, note: 'n', ...over });
+  const life = [P('q1', { status: 'open', createdAt: 1 }), P('q2', { status: 'open', createdAt: 2 }), P('held', {})];
+  // Dec 16, 2026 is a Wednesday; its week starts Monday Dec 14.
+  eq('the weekly question starts with the oldest open one never reflected on', [weeklyQuestion(life, '2026-12-16').week, weeklyQuestion(life, '2026-12-16').piece.id, weeklyQuestion(life, '2026-12-16').done], ['2026-12-14', 'q1', null]);
+  const after = [...life, R('2026-12-07', 'q1')];
+  eq('then the one least recently reflected on', weeklyQuestion(after, '2026-12-16').piece.id, 'q2');
+  const noted = [...after, R('2026-12-14', 'q1', { updatedAt: 5 })];
+  eq('a question noted this week stays this week\'s', [weeklyQuestion(noted, '2026-12-20').piece.id, !!weeklyQuestion(noted, '2026-12-20').done], ['q1', true]);
+  eq('a skip holds this week but doesn\'t count as reflecting', [weeklyQuestion([...life, R('2026-12-14', 'q2', { skipped: true, note: '' })], '2026-12-16').done.skipped, weeklyQuestion([...life, R('2026-12-07', 'q2', { skipped: true, note: '' })], '2026-12-16').piece.id], [true, 'q1']);
+  eq('no open questions, no weekly question', weeklyQuestion([P('held', {})], '2026-12-16'), null);
+  eq('notes newest week first, skips left out', notesFor([...noted, R('2026-11-30', 'q1', { skipped: true })], 'q1').map((r) => r.week), ['2026-12-14', '2026-12-07']);
+
+  // Routines. Every day, 28 days back from Dec 29: done on 10 of them.
+  const at = (key) => new Date(`${key}T12:00:00`).getTime();
+  const daily = { unit: 'day', every: 1 };
+  const gym = [{ id: 'g0', title: 'Gym', repeat: daily, on: '2026-12-29', repeatFrom: '2026-11-01', pieceIds: ['disc'], createdAt: at('2026-11-01') }];
+  for (let i = 0; i < 10; i++) gym.push({ id: `g${i + 1}`, title: 'Gym', repeat: daily, on: `2026-12-${String(i + 2).padStart(2, '0')}`, doneAt: at(`2026-12-${String(i + 2).padStart(2, '0')}`), createdAt: at('2026-11-01') });
+  const r = routinesFor(gym, 'disc', '2026-12-29');
+  eq('a daily routine: 28 days came up, 10 done, 18 skipped, slipping', r.map((x) => [x.title, x.expected, x.done, x.skipped, x.slipping]), [['Gym', 28, 10, 18, true]]);
+  eq('a routine only linked to another piece isn\'t counted', routinesFor(gym, 'other', '2026-12-29'), []);
+  const fresh = [{ ...gym[0], repeatFrom: '2026-12-27', createdAt: at('2026-12-27') }, { id: 'g9', title: 'Gym', repeat: daily, doneAt: at('2026-12-27'), createdAt: at('2026-12-27') }];
+  eq('a new routine is only judged since it began', routinesFor(fresh, 'disc', '2026-12-29').map((x) => [x.expected, x.done, x.slipping]), [[2, 1, false]]);
+  const afterDone = [{ id: 'a1', title: 'Call home', repeat: { unit: 'week', every: 1, after: 'done' }, on: '2026-12-20', pieceIds: ['disc'], createdAt: at('2026-12-01') }];
+  eq('an after-it\'s-done routine slips once it\'s a week past its day', [routinesFor(afterDone, 'disc', '2026-12-26')[0].slipping, routinesFor(afterDone, 'disc', '2026-12-29')[0].slipping], [false, true]);
+
+  // Stalled plans.
+  const plan = { id: 'pl', kind: 'plan', horizon: '1y', title: 'Degree', period: '2027', frameworkIds: ['growth'], status: 'active', createdAt: at('2026-10-01') };
+  const lifeP = [P('growth', {}), plan];
+  eq('a plan with nothing moving for a month stalls', stalledPlans(lifeP, [], [], 'growth', '2026-12-29').map((p) => p.id), ['pl']);
+  eq('a linked task checked off keeps it moving', stalledPlans(lifeP, [{ id: 't', planIds: ['pl'], doneAt: at('2026-12-20') }], [], 'growth', '2026-12-29'), []);
+  eq('a linked money goal changed keeps it moving', stalledPlans(lifeP, [], [{ id: 'm', planIds: ['pl'], updatedAt: at('2026-12-20') }], 'growth', '2026-12-29'), []);
+  eq('a new plan isn\'t stalled yet', stalledPlans([P('growth', {}), { ...plan, createdAt: at('2026-12-10') }], [], [], 'growth', '2026-12-29'), []);
+
+  // Spending: Dining went from about $100 a month to $200.
+  const cats = [{ id: 'dine', kind: 'spend' }, { id: 'pay', kind: 'income' }];
+  const tx = (date, amount, categoryId = 'dine') => ({ id: `${date}${amount}`, date, amount, categoryId });
+  const txns = [tx('2026-09-15', -10000), tx('2026-10-15', -10000), tx('2026-11-15', -10000), tx('2026-12-05', -15000), tx('2026-12-20', -5000), tx('2026-12-21', 50000, 'pay')];
+  const sp = spendingFor(txns, cats, ['dine'], '2026-12-29');
+  eq('spending: last 30 days against the monthly average before', [sp.recent, sp.usual, sp.rising], [20000, 10000, true]);
+  eq('a small rise isn\'t drift', spendingFor([...txns.slice(0, 3), tx('2026-12-05', -11000)], cats, ['dine'], '2026-12-29').rising, false);
+  eq('no history from before, no judgment', spendingFor([tx('2026-12-05', -50000)], cats, ['dine'], '2026-12-29'), null);
+  eq('a refund takes away from it', spendingFor([...txns, tx('2026-12-22', 8000)], cats, ['dine'], '2026-12-29').rising, false);
+  eq('income categories can\'t strain a piece', spendingFor(txns, cats, ['pay'], '2026-12-29'), null);
+
+  const all = drift({ life: [P('disc', { strainCats: ['dine'] }), P('growth', {}), P('gone', { status: 'retired', strainCats: ['dine'] }), plan], tasks: gym, moneyPlans: [], transactions: txns }, cats, '2026-12-29');
+  eq('drift lists each held piece with only what\'s drifting', all.map((d) => [d.piece.id, d.routines.length, d.plans.length, !!d.spending]), [['disc', 1, 0, true], ['growth', 0, 1, false]]);
 }
 
 // Plans at 5 years, 1 year and 1 month

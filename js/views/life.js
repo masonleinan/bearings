@@ -10,10 +10,12 @@ import {
   planError, planGaps, plansOnFramework, taskProgress, withPlan, frameworkChanged, changedUnder,
 } from '../life.js';
 import { ruleOf } from '../repeat.js';
+import { weeklyQuestion, notesFor, cleanNote, routinesFor, drift } from '../magnetism.js';
+import { moneyCategories } from '../budget.js';
 import { fmtMoney } from '../money.js';
 import { goalShares, goalSaved, plannedHeld } from '../plans.js';
 import { currentBalance } from '../budget.js';
-import { todayKey } from '../dates.js';
+import { todayKey, fmtShortDate } from '../dates.js';
 import { esc, onAction, openDialog, closeDialog } from '../ui.js';
 import { icon } from '../icons.js';
 import { withUndo } from '../undo.js';
@@ -42,8 +44,12 @@ function pieceItem(f) {
   const l = linksOf(state.life, f.id);
   const source = layerOf(f).source;
   const n = plansOnFramework(state.life, f.id).length;
+  const routines = linkedRoutines(f.id);
+  const cats = strainCatNames(f);
   const bits = [
     l.restsOn.length ? `Rests on ${names(l.restsOn)}` : '',
+    routines.length ? `Lived out through ${routines.map(esc).join(', ')}` : '',
+    cats.length ? `Strained by spending on ${cats.map(esc).join(', ')}` : '',
     l.sources.length ? `Comes from ${names(l.sources)}` : '',
     l.supports.length ? `Supports ${names(l.supports)}` : '',
     source && l.feeds.length ? `Behind ${names(l.feeds)}` : '',
@@ -58,10 +64,34 @@ function pieceItem(f) {
       ${bits.length ? `<p class="fw-links">${bits.join(' · ')}</p>` : ''}
       ${l.conflicts.length ? `<p class="fw-conflict">Conflicts with ${names(l.conflicts)}</p>` : ''}
       ${source ? '' : `<p class="hint">${n ? `Used by ${n} plan${n === 1 ? '' : 's'}` : 'No plan uses this yet'}</p>`}
+      ${notesBlock(f)}
       ${testsBlock(f)}
     </div>
     <button class="btn small ghost" data-action="fw-edit" data-id="${esc(f.id)}" aria-label="${esc(`Edit ${f.name}`)}">Edit</button>
   </li>`;
+}
+
+const spendCats = () => moneyCategories(state.moneyCats).filter((c) => c.kind === 'spend');
+const strainCatNames = (f) => spendCats().filter((c) => (f.strainCats || []).includes(c.id)).map((c) => c.name);
+// The routines (repeating tasks, by title) a piece is lived out through.
+const linkedRoutines = (id) => [...new Set(state.tasks.filter((t) => !t.deleted && !t.doneAt && ruleOf(t) && (t.pieceIds || []).includes(id)).map((t) => t.title))];
+// Repeating tasks to pick from: one open copy per title.
+const routineChoices = () => {
+  const seen = new Set();
+  return state.tasks.filter((t) => !t.deleted && !t.doneAt && ruleOf(t)).sort((a, b) => a.title.localeCompare(b.title))
+    .filter((t) => (seen.has(t.title) ? false : seen.add(t.title)));
+};
+
+// Notes from weekly reflections on a piece.
+function notesBlock(f) {
+  const notes = notesFor(state.life, f.id);
+  if (!notes.length) return '';
+  return `<details class="fw-tests">
+    <summary>${notes.length === 1 ? '1 reflection' : `${notes.length} reflections`}</summary>
+    <ul class="fw-test-list">${notes.map((r) => `<li class="fw-test"><div class="fw-test-body">
+      <span class="fw-verdict">Week of ${esc(fmtShortDate(r.week))}</span><div class="life-text">${paras(r.note)}</div></div>
+      <button class="btn small ghost" data-action="reflect-edit" data-id="${esc(r.id)}" aria-label="Edit this reflection">Edit</button></li>`).join('')}</ul>
+  </details>`;
 }
 
 // A piece's test cases: how often it held up or strained, and each situation.
@@ -84,6 +114,45 @@ function testsBlock(f) {
   </details>`;
 }
 
+// What's drifting: routines slipping, plans stalled, spending rising against a piece.
+function driftNotes(today) {
+  const list = drift(state, moneyCategories(state.moneyCats), today);
+  if (!list.length) return '';
+  const lines = [];
+  for (const d of list) {
+    for (const r of d.routines) lines.push(r.expected == null
+      ? `${d.piece.name}: ${r.title} is ${r.lateDays} days past its day.`
+      : `${d.piece.name}: ${r.title} was skipped ${r.skipped} of the last ${r.expected} times.`);
+    for (const p of d.plans) lines.push(`${d.piece.name}: "${p.title}" hasn't moved in a month.`);
+    if (d.spending) lines.push(`${d.piece.name}: spending against it is ${fmtMoney(d.spending.recent)} in the last 30 days, against about ${fmtMoney(d.spending.usual)} a month before.`);
+  }
+  return `<div class="plan-notes fw-drift" role="note"><b>Drifting</b><ul>${lines.map((n) => `<li>${esc(n)}</li>`).join('')}</ul></div>`;
+}
+
+// This week's open question, in Magnetism.
+function weeklyLine(today) {
+  const q = weeklyQuestion(state.life, today);
+  if (!q) return '';
+  const state_ = q.done ? (q.done.skipped ? 'Skipped this week' : 'Noted this week') : '';
+  return `<div class="fw-weekly">
+    <div><span class="label">This week's question</span> <b>${esc(q.piece.name)}</b>${state_ ? ` <span class="hint">${state_}</span>` : ''}</div>
+    <button class="btn small${q.done ? ' ghost' : ''}" data-action="reflect-open">${q.done && !q.done.skipped ? 'Edit note' : 'Write a note'}</button>
+  </div>`;
+}
+
+// The weekly question on Today, until it's noted or skipped that week.
+export function weeklyCard(today) {
+  const q = weeklyQuestion(state.life, today);
+  if (!q || q.done) return '';
+  return `<section class="weekly-card" aria-labelledby="h-weekly">
+    <div><h2 id="h-weekly">This week's question</h2><p>${esc(q.piece.name)}</p></div>
+    <div class="weekly-actions">
+      <button class="btn small" data-action="reflect-open">Write a note</button>
+      <button class="btn small ghost" data-action="reflect-skip">Not this week</button>
+    </div>
+  </section>`;
+}
+
 function magnetismBlock() {
   const m = magnetism(state.life);
   const core = m.layers.filter((g) => !g.layer.source);
@@ -103,13 +172,16 @@ function magnetismBlock() {
       </div>
       <p class="hint">How Bearings guides you: your root, theology, center, principles and practices, each resting on the one above, with the isms and perspectives behind them. Your plans are built from these.</p>
       ${empty ? '<div class="empty"><p>No pieces yet. Work them out with Claude, then add them here.</p></div>' : ''}
+      ${weeklyLine(todayKey())}
+      ${driftNotes(todayKey())}
       ${core.map(group).join('')}
       ${m.open.length ? `<section class="fw-group" aria-label="Open questions">
         <h3>Open questions</h3>
         <ul class="fw-list">${m.open.map((f) => `<li class="fw-item">
           <div class="fw-body"><h4>${esc(f.name)}</h4>
             ${f.meaning ? `<div class="life-text">${paras(f.meaning)}</div>` : ''}
-            <p class="hint">${esc(layerOf(f).title)}</p></div>
+            <p class="hint">${esc(layerOf(f).title)}</p>
+            ${notesBlock(f)}</div>
           <button class="btn small ghost" data-action="fw-edit" data-id="${esc(f.id)}" aria-label="${esc(`Edit ${f.name}`)}">Edit</button>
         </li>`).join('')}</ul>
       </section>` : ''}
@@ -281,6 +353,11 @@ onAction('fw-edit', (el) => {
   if (f) pieceDialog(f);
 });
 
+const plainPick = (name, title, hint, list, chosen) => `<details class="field fw-pick" ${chosen.length ? 'open' : ''}>
+      <summary><span class="label">${title}</span> <span class="hint" data-count="${name}">${chosen.length ? `${chosen.length} chosen` : ''}</span></summary>
+      <p class="hint">${hint}</p>
+      ${list.length ? `<div class="check-list">${list.map((x) => `<label class="opt"><input type="checkbox" name="${name}" value="${esc(x.id)}" ${chosen.includes(x.id) ? 'checked' : ''}><span>${esc(x.name)}</span></label>`).join('')}</div>` : '<p class="hint">Nothing to pick yet.</p>'}
+    </details>`;
 const radios = (name, list, chosen) => `<div class="day-chips">${list.map((x) => `<label class="day-chip fw-chip"><input type="radio" name="${name}" value="${x.key}" ${x.key === chosen ? 'checked' : ''}><span>${esc(x.one || x.title)}</span></label>`).join('')}</div>`;
 const pickList = (name, list, chosen) => `<div class="check-list">${list.map((r) => `<label class="opt"><input type="checkbox" name="${name}" value="${esc(r.id)}" ${chosen.includes(r.id) ? 'checked' : ''}><span>${esc(r.name)} <span class="hint">${esc(layerOf(r).one)}</span></span></label>`).join('')}</div>`;
 
@@ -319,6 +396,10 @@ function pieceDialog(f) {
       ${linkBlock('restsOn', 'Rests on', 'The pieces this one depends on.', core, f?.restsOn || [])}
       ${linkBlock('sourceIds', 'Comes from', 'The isms and perspectives behind it.', sources, f?.sourceIds || [], `data-role="sources" ${layerByKey(layer).source ? 'hidden' : ''}`)}
       ${linkBlock('conflictsWith', 'Conflicts with', 'Pieces it pulls against. Marking it here shows on both.', others, conflictIds)}
+      <div data-role="core-links" class="fw-step" ${layerByKey(layer).source ? 'hidden' : ''}>
+        ${plainPick('routines', 'Lived out through', 'Routines that carry it out. Skipping them shows as drift.', routineChoices().map((t) => ({ id: t.id, name: t.title })), f ? routineChoices().filter((t) => (t.pieceIds || []).includes(f.id)).map((t) => t.id) : [])}
+        ${plainPick('strainCats', 'Spending that strains it', 'Money categories that pull against it. Spending in them rising shows as drift.', spendCats().map((c) => ({ id: c.id, name: c.name })), f?.strainCats || [])}
+      </div>
       ${f ? (() => {
         const on = plansOnFramework(state.life, f.id);
         return on.length ? `<div class="field"><span class="label">Plans built on this</span>
@@ -350,6 +431,7 @@ function pieceDialog(f) {
       const lay = layerByKey(e.target.value);
       form.querySelector('.fw-type-hint').textContent = lay.hint;
       form.querySelector('[data-role="sources"]').hidden = !!lay.source;
+      form.querySelector('[data-role="core-links"]').hidden = !!lay.source;
       form.querySelector('[data-role="meaning-label"]').textContent = lay.source ? 'What it means to me, and my variation' : 'What it says';
     }
     if (e.target.name === 'status') form.querySelector('.fw-status-hint').textContent = STATUSES.find((x) => x.key === e.target.value).hint;
@@ -382,6 +464,8 @@ function pieceDialog(f) {
       if (problem) return showError(form, problem);
       const conflictsWith = checked('conflictsWith');
       Object.assign(next, cleanLinks(state.life, f?.id, { ...next, restsOn: checked('restsOn'), conflictsWith, sourceIds: checked('sourceIds') }));
+      next.strainCats = layerByKey(next.layer).source ? [] : checked('strainCats').filter((id) => spendCats().some((c) => c.id === id));
+      next.routineIds = layerByKey(next.layer).source ? [] : checked('routines');
       draft = next;
       const byId = new Map(livePieces(state.life).map((r) => [r.id, r]));
       const list = (ids) => ids.map((x) => byId.get(x)).filter(Boolean);
@@ -396,11 +480,13 @@ function pieceDialog(f) {
           ${layerByKey(next.layer).source ? '' : row('Comes from', list(next.sourceIds))}
           ${row('Conflicts with', list(next.conflictsWith), next.conflictsWith.length ? 'fw-conflict' : '')}
           ${f ? row('Supports', supports) : ''}
+          ${layerByKey(next.layer).source ? '' : `<li><span class="label">Lived out through</span> ${next.routineIds.length ? routineChoices().filter((t) => next.routineIds.includes(t.id)).map((t) => esc(t.title)).join(', ') : '<span class="hint">nothing</span>'}</li>
+          <li><span class="label">Strained by</span> ${next.strainCats.length ? spendCats().filter((c) => next.strainCats.includes(c.id)).map((c) => esc(c.name)).join(', ') : '<span class="hint">nothing</span>'}</li>`}
         </ul>
         ${changed && plans ? `<p class="hint">${plans === 1 ? '1 plan is' : `${plans} plans are`} built on it and will show under Needs a look.</p>` : ''}`;
       return showStep(true);
     }
-    const next = draft;
+    const { routineIds, ...next } = draft;
     // A conflict unmarked here may have been marked on the other piece: clear it there too.
     const unmarked = f ? linksOf(state.life, f.id).conflicts.filter((r) => !next.conflictsWith.includes(r.id) && (r.conflictsWith || []).includes(f.id)) : [];
     const changed = f && frameworkChanged(f, next);
@@ -408,7 +494,14 @@ function pieceDialog(f) {
     await withUndo(async () => {
       for (const r of unmarked) await save('life', { ...r, conflictsWith: (r.conflictsWith || []).filter((x) => x !== f.id) }, { quiet: true });
       const { type, ...base } = f || { kind: 'framework' };
-      await save('life', { ...base, ...next, ...(changed ? { changedAt: Date.now() } : {}) });
+      const rec = await save('life', { ...base, ...next, ...(changed ? { changedAt: Date.now() } : {}) }, { quiet: true });
+      // Routines: every open copy of a chosen title carries the piece; the rest don't.
+      const titles = new Set(routineChoices().filter((t) => routineIds.includes(t.id)).map((t) => t.title));
+      const open = state.tasks.filter((t) => !t.deleted && !t.doneAt && ruleOf(t));
+      const moved = open.filter((t) => titles.has(t.title) !== (t.pieceIds || []).includes(rec.id))
+        .map((t) => ({ ...t, pieceIds: titles.has(t.title) ? [...(t.pieceIds || []), rec.id] : (t.pieceIds || []).filter((x) => x !== rec.id) }));
+      if (moved.length) await saveMany('tasks', moved);
+      else await save('life', rec);
       closeDialog();
       if (!f) return `Added ${next.name}`;
       return toCheck ? `Saved ${next.name}. ${toCheck === 1 ? '1 plan' : `${toCheck} plans`} built on it to check, under My plans` : `Saved ${next.name}`;
@@ -467,6 +560,66 @@ onAction('fw-restore', async (el) => {
     return `Brought back ${f.name}`;
   });
 });
+
+/* ---------- The weekly question ---------- */
+
+onAction('reflect-open', () => {
+  const q = weeklyQuestion(state.life, todayKey());
+  if (q) reflectDialog(q.piece, q.week, q.done && !q.done.skipped ? q.done : null, q.done?.skipped ? q.done : null);
+});
+onAction('reflect-edit', (el) => {
+  const r = state.life.find((x) => x.id === el.dataset.id && !x.deleted && x.kind === 'reflection');
+  const piece = r && findLife(r.pieceId);
+  if (piece) reflectDialog(piece, r.week, r, null);
+});
+onAction('reflect-skip', async () => {
+  const q = weeklyQuestion(state.life, todayKey());
+  if (!q || q.done) return;
+  await withUndo(async () => {
+    await save('life', { kind: 'reflection', week: q.week, pieceId: q.piece.id, note: '', skipped: true });
+    return 'Skipped this week\'s question';
+  });
+});
+
+function reflectDialog(piece, week, rec, skippedRec) {
+  const past = notesFor(state.life, piece.id).filter((r) => r.id !== rec?.id);
+  const d = openDialog(`<form class="editor life-editor" novalidate>
+    <header class="editor-head"><h2 id="dlg-title">${esc(piece.name)}</h2>${closeButton}</header>
+    <p class="hint">Week of ${esc(fmtShortDate(week))}. ${esc(layerOf(piece).title)}, open question.</p>
+    ${piece.meaning ? `<div class="life-text">${paras(piece.meaning)}</div>` : ''}
+    <label class="field"><span class="label">Where your thinking is now</span>
+      <textarea name="note" rows="6" maxlength="${LIMITS.reflection}" autofocus>${esc(rec?.note || '')}</textarea></label>
+    ${past.length ? `<details class="fw-tests"><summary>Earlier notes (${past.length})</summary>
+      <ul class="fw-test-list">${past.map((r) => `<li class="fw-test"><div class="fw-test-body"><span class="fw-verdict">Week of ${esc(fmtShortDate(r.week))}</span><div class="life-text">${paras(r.note)}</div></div></li>`).join('')}</ul></details>` : ''}
+    <p class="hint">If it's settled, edit the piece and change it from an open question.</p>
+    <p class="form-error" role="alert"></p>
+    <footer class="editor-actions">
+      ${rec ? '<button type="button" class="btn ghost danger" data-role="delete">Delete</button>' : ''}
+      <span class="spacer"></span>
+      <button type="button" class="btn cancel" data-role="close">Cancel</button>
+      <button type="submit" class="btn primary">Save</button>
+    </footer>
+  </form>`);
+  const form = d.querySelector('form');
+  wireClose(d);
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const note = cleanNote(form.elements.note.value);
+    if (!note) return showError(form, 'Write a line, or use Not this week.');
+    await withUndo(async () => {
+      await save('life', { ...(rec || skippedRec || { kind: 'reflection', week, pieceId: piece.id }), note, skipped: false });
+      closeDialog();
+      return 'Saved your note';
+    });
+  });
+  wireDelete(d.querySelector('[data-role="delete"]'), async () => {
+    await withUndo(async () => {
+      await save('life', { ...rec, deleted: true });
+      closeDialog();
+      return 'Deleted the note';
+    });
+  });
+}
 
 /* ---------- Test cases and "Does this fit?" ---------- */
 

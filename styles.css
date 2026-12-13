@@ -1097,3 +1097,11 @@ body.gated main { display: grid; justify-items: center; align-content: start; pa
 .fit-summary { padding: 10px 12px; border: 1px solid var(--contour); border-radius: 10px; display: grid; gap: 4px; }
 .fit-summary p { margin: 0; }
 .fit-summary .label { display: inline-block; min-width: 4.5em; }
+
+.fw-weekly { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; margin: 0 0 12px; padding: 10px 14px; border: 1px solid var(--contour); border-radius: 10px; }
+.fw-weekly .label { margin-right: 6px; }
+.fw-drift b { color: var(--warn); }
+.weekly-card { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 14px; margin: 0 0 14px; padding: 12px 14px; border: 1px solid var(--contour); border-radius: var(--radius); }
+.weekly-card h2 { margin: 0; font-size: .8rem; color: var(--ink-2); text-transform: uppercase; letter-spacing: .04em; }
+.weekly-card p { margin: 2px 0 0; font-weight: 600; }
+.weekly-actions { display: flex; gap: 8px; }
