@@ -1,7 +1,10 @@
 // Plans: who you are now and what you stand for, which your life plans come from. No screen
 // here (views/life.js draws it). Kept in one store, life, told apart by kind:
 //   about      { section, text }               one per section in ABOUT, written in your words
-//   framework  { type, name, meaning, inLife }  a belief, moral, ism or other way of seeing things
+//   framework  a Magnetism piece: { layer, status, name, meaning, why, inLife, restsOn,
+//              conflictsWith, sourceIds, retiredReason, retiredAt, retiredFrom, changedAt }.
+//              Older records have a type (belief, moral, ism, perspective) and no layer;
+//              layerOf maps them, so their ids and the plans built on them stay as they are.
 //   plan       { horizon, title, done, period, parentId, frameworkIds, status, closedAt }
 //              horizon '5y' | '1y' | '1m'; period is the year it's reached by (5y), the year
 //              (1y) or the month (1m); status 'active' | 'done' | 'dropped'.
@@ -18,16 +21,34 @@ export const ABOUT = [
 ];
 export const aboutSection = (key) => ABOUT.find((a) => a.key === key) || null;
 
-// Kinds of frameworks, in the order they're shown.
-export const TYPES = [
-  { key: 'belief', one: 'Belief', many: 'Beliefs', hint: 'Something you hold to be true about life, people or the world.' },
-  { key: 'moral', one: 'Moral', many: 'Morals', hint: 'A rule you live by about what is right and wrong.' },
-  { key: 'ism', one: 'Ism', many: 'Isms', hint: 'A school of thought you align with, like stoicism or minimalism.' },
-  { key: 'perspective', one: 'Other perspective', many: 'Other perspectives', hint: 'Any other lens you use to see things or make choices.' },
+// Magnetism's layers, each resting on the one above, then the sources (isms and
+// perspectives) that pieces come from.
+export const LAYERS = [
+  { key: 'root', title: 'Root', one: 'Root', hint: 'How you know what is true: what counts as evidence and reason.' },
+  { key: 'theology', title: 'Theology', one: 'Theology', hint: 'What you believe about God, meaning and what is ultimately real.' },
+  { key: 'center', title: 'Center', one: 'Center', hint: 'What you are growing toward: what you value most.' },
+  { key: 'principles', title: 'Principles', one: 'Principle', hint: 'Rules you live by: ethics, justice, kindness, honesty.' },
+  { key: 'practices', title: 'Practices', one: 'Practice', hint: 'What you do day to day to live it out.' },
+  { key: 'ism', title: 'Isms', one: 'Ism', source: true, hint: 'A school of thought you align with, and your variation on it.' },
+  { key: 'perspective', title: 'Perspectives', one: 'Perspective', source: true, hint: 'A thinker, tradition or person whose way of seeing things matches yours.' },
 ];
-export const typeOf = (key) => TYPES.find((t) => t.key === key) || TYPES[TYPES.length - 1];
+const FROM_TYPE = { belief: 'theology', moral: 'principles', ism: 'ism', perspective: 'perspective' };
+export const layerByKey = (key) => LAYERS.find((l) => l.key === key) || null;
+export const layerOf = (r) => layerByKey(r?.layer) || layerByKey(FROM_TYPE[r?.type]) || layerByKey('perspective');
 
-export const LIMITS = { about: 4000, name: 80, meaning: 1500, inLife: 1500 };
+export const STATUSES = [
+  { key: 'adopted', title: 'Adopted', hint: 'You hold it and live by it.' },
+  { key: 'trying', title: 'Trying out', hint: 'Suggested or new: not yours until it holds up.' },
+  { key: 'open', title: 'Open question', hint: 'Still being worked out.' },
+];
+export const statusOf = (r) => (r?.status === 'retired' || STATUSES.some((s) => s.key === r?.status) ? r.status : 'adopted');
+export const RETIRE_REASONS = [
+  { key: 'conflict', title: 'It conflicts with another piece' },
+  { key: 'reason', title: 'Not enough reason behind it' },
+  { key: 'other', title: 'Something else' },
+];
+
+export const LIMITS = { about: 4000, name: 120, meaning: 1500, why: 1500, inLife: 1500, reason: 500 };
 
 // Text as typed, with line breaks kept, extra blank lines and trailing spaces taken out.
 export function cleanText(s, max) {
@@ -47,19 +68,61 @@ export function aboutBySection(records) {
   return out;
 }
 
-// Frameworks grouped by type in TYPES order, each group oldest first. Empty groups are left out.
-export function frameworkGroups(records) {
-  const live = records.filter((r) => !r.deleted && r.kind === 'framework');
-  return TYPES.map((t) => ({
-    type: t,
-    items: live.filter((r) => typeOf(r.type).key === t.key).sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0)),
-  })).filter((g) => g.items.length);
+const oldestFirst = (a, b) => (a.createdAt || 0) - (b.createdAt || 0);
+export const livePieces = (records) => records.filter((r) => !r.deleted && r.kind === 'framework');
+// Pieces still in play: everything but the ones taken out.
+export const activePieces = (records) => livePieces(records).filter((r) => statusOf(r) !== 'retired');
+
+// Magnetism laid out: each layer's held pieces (adopted or trying out), oldest first, empty
+// layers left out; open questions together; pieces taken out, newest first.
+export function magnetism(records) {
+  const live = livePieces(records);
+  const held = live.filter((r) => ['adopted', 'trying'].includes(statusOf(r)));
+  return {
+    layers: LAYERS.map((layer) => ({ layer, items: held.filter((r) => layerOf(r).key === layer.key).sort(oldestFirst) })).filter((g) => g.items.length),
+    open: live.filter((r) => statusOf(r) === 'open').sort(oldestFirst),
+    retired: live.filter((r) => statusOf(r) === 'retired').sort((a, b) => (b.retiredAt || 0) - (a.retiredAt || 0)),
+  };
 }
 
-// The checks a framework must pass before it's saved: '' when fine.
+// A piece's links both ways: what it rests on and what rests on it (supports), what it
+// conflicts with (marked on either side), the sources it comes from and, for a source, the
+// pieces that come from it. Deleted pieces drop out.
+export function linksOf(records, id) {
+  const live = livePieces(records);
+  const byId = new Map(live.map((r) => [r.id, r]));
+  const me = byId.get(id);
+  const pick = (ids) => [...new Set(ids || [])].filter((x) => x !== id && byId.has(x)).map((x) => byId.get(x));
+  return {
+    restsOn: pick(me?.restsOn),
+    supports: live.filter((r) => r.id !== id && (r.restsOn || []).includes(id)),
+    // Taking a piece out settles its conflicts, so they show only on a piece that's out itself.
+    conflicts: pick([...(me?.conflictsWith || []), ...live.filter((r) => (r.conflictsWith || []).includes(id)).map((r) => r.id)])
+      .filter((r) => statusOf(r) !== 'retired' || statusOf(me) === 'retired'),
+    sources: pick(me?.sourceIds),
+    feeds: live.filter((r) => r.id !== id && (r.sourceIds || []).includes(id)),
+  };
+}
+
+// Links kept clean before saving: only live pieces, never itself, sources only from isms and
+// perspectives (and only on pieces that aren't sources themselves).
+export function cleanLinks(records, id, draft) {
+  const live = new Map(livePieces(records).map((r) => [r.id, r]));
+  const ok = (x) => x !== id && live.has(x);
+  const isSource = (x) => layerOf(live.get(x)).source;
+  const selfSource = layerByKey(draft.layer)?.source;
+  return {
+    restsOn: [...new Set(draft.restsOn || [])].filter(ok),
+    conflictsWith: [...new Set(draft.conflictsWith || [])].filter(ok),
+    sourceIds: selfSource ? [] : [...new Set(draft.sourceIds || [])].filter((x) => ok(x) && isSource(x)),
+  };
+}
+
+// The checks a piece must pass before it's saved: '' when fine. An open question needs only
+// the question itself.
 export function frameworkError(f) {
   if (!cleanName(f.name)) return 'Give it a name, like "Stoicism" or "Keep my word".';
-  if (!cleanText(f.meaning, LIMITS.meaning)) return 'Say what it means to you, even in a line.';
+  if (f.status !== 'open' && !cleanText(f.meaning, LIMITS.meaning)) return 'Say what it says, even in a line.';
   return '';
 }
 
@@ -147,7 +210,8 @@ export function planError(p) {
 
 // Whether a framework's edit changed what it says (its kind, name or words), not only when it was saved.
 export const frameworkChanged = (before, after) =>
-  ['type', 'name', 'meaning', 'inLife'].some((k) => (before?.[k] || '') !== (after?.[k] || ''));
+  layerOf(before).key !== layerOf(after).key || statusOf(before) !== statusOf(after)
+  || ['name', 'meaning', 'why', 'inLife'].some((k) => (before?.[k] || '') !== (after?.[k] || ''));
 
 // The frameworks a plan is built on that changed since the plan was last checked against
 // them: when it was made, edited, or marked as still fitting.
@@ -156,17 +220,18 @@ export function changedUnder(plan, fws) {
   return fws.filter((f) => (plan.frameworkIds || []).includes(f.id) && (f.changedAt || 0) > since);
 }
 
-// What needs a look: plans whose time is over, plans not built from a framework, frameworks
-// no plan uses yet, and plans built on a framework that changed since (recheck: [{ plan, fws }]).
+// What needs a look: plans whose time is over, plans not built on a piece still in play,
+// adopted pieces (not sources) no plan uses yet, and plans built on a piece that changed
+// since (recheck: [{ plan, fws }]), taking one out included.
 export function planGaps(records, today) {
   const active = activePlans(records);
-  const fws = records.filter((r) => !r.deleted && r.kind === 'framework');
-  const fwIds = new Set(fws.map((f) => f.id));
+  const fws = livePieces(records);
+  const inPlay = new Set(activePieces(records).map((f) => f.id));
   const used = new Set(active.flatMap((p) => p.frameworkIds || []));
   return {
     ended: active.filter((p) => periodEnded(p, today)),
-    noFramework: active.filter((p) => !(p.frameworkIds || []).some((id) => fwIds.has(id))),
-    unused: fws.filter((f) => !used.has(f.id)),
+    noFramework: active.filter((p) => !(p.frameworkIds || []).some((id) => inPlay.has(id))),
+    unused: fws.filter((f) => statusOf(f) === 'adopted' && !layerOf(f).source && !used.has(f.id)),
     recheck: active.map((plan) => ({ plan, fws: changedUnder(plan, fws) })).filter((r) => r.fws.length),
   };
 }

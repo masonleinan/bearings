@@ -1050,3 +1050,20 @@ body.gated main { display: grid; justify-items: center; align-content: start; pa
 .notify-kinds .opt { align-items: flex-start; flex-wrap: nowrap; }
 .notify-kinds .opt input { margin-top: 3px; flex: none; }
 .notify-kinds .opt b { font-weight: 600; }
+
+/* Magnetism */
+.fw-status { font-size: .75rem; font-weight: 600; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--contour); color: var(--ink-2); vertical-align: middle; white-space: nowrap; }
+.fw-status.is-trying { color: var(--focus); border-color: currentColor; }
+.fw-links { margin: 2px 0 0; font-size: .85rem; color: var(--ink-2); }
+.fw-conflict { margin: 2px 0 0; font-size: .85rem; color: var(--warn); font-weight: 600; }
+.fw-sources { margin-top: 18px; padding-top: 10px; border-top: 1px solid var(--contour); }
+.fw-sources-head { margin: 0; font-size: 1rem; }
+.fw-pick summary { cursor: pointer; list-style: none; display: flex; align-items: baseline; gap: 8px; }
+.fw-pick summary::-webkit-details-marker { display: none; }
+.fw-pick summary::before { content: '\25B8'; color: var(--ink-2); }
+.fw-pick[open] summary::before { content: '\25BE'; }
+.fw-pick > .hint { margin: 4px 0; }
+.fw-step { display: grid; gap: 14px; }
+.fw-confirm-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.fw-confirm-list .label { display: inline-block; min-width: 8em; }
+.fw-confirm-list .fw-conflict { margin: 0; }

@@ -35,7 +35,7 @@ import {
 import { parseAlert, bankOf, filterSearch, unentity, reconcile, alreadyThere } from './alerts.js';
 import { senderName, gmailLabelLink, cleanLabel, unreadText } from './school.js';
 import { groupOf, cleanField, recordTitle, spanWord, recordError, recordsIn, historyGaps, historyCheck, gapWord, masked, copied } from './records.js';
-import { cleanText, cleanName, aboutBySection, frameworkGroups, frameworkError, updatedWord, periodLabel, periodChoices, periodEnded, carriedPeriod, plansAt, planError, planGaps, taskProgress, withPlan, frameworkChanged, changedUnder } from './life.js';
+import { cleanText, cleanName, aboutBySection, magnetism, linksOf, cleanLinks, layerOf, statusOf, frameworkError, updatedWord, periodLabel, periodChoices, periodEnded, carriedPeriod, plansAt, planError, planGaps, taskProgress, withPlan, frameworkChanged, changedUnder } from './life.js';
 import { moneyPicture, checkPurchase, fitsOn, findPay, suggestWeekly } from './afford.js';
 
 const results = [];
@@ -819,10 +819,42 @@ async function sendToLive(route, body) {
   ];
   const ab = aboutBySection(recs);
   eq('the newest About me for each section, deleted and unknown left out', [[...ab.keys()], ab.get('now').text], [['now'], 'new']);
-  eq('frameworks grouped by kind in order, oldest first, unknown kinds as other', frameworkGroups(recs).map((g) => [g.type.key, g.items.map((x) => x.name)]), [['belief', ['B1', 'B2']], ['ism', ['Stoicism']], ['perspective', ['W']]]);
-  eq('a framework needs a name and a meaning', [frameworkError({ name: ' ', meaning: 'x' }) !== '', frameworkError({ name: 'x', meaning: '' }) !== '', frameworkError({ name: 'x', meaning: 'y' })], [true, true, '']);
+  eq('old frameworks land in layers: beliefs in theology, isms and others in sources', magnetism(recs).layers.map((g) => [g.layer.key, g.items.map((x) => x.name)]), [['theology', ['B1', 'B2']], ['ism', ['Stoicism']], ['perspective', ['W']]]);
+  eq('a piece needs a name and what it says; an open question only its name', [frameworkError({ name: ' ', meaning: 'x' }) !== '', frameworkError({ name: 'x', meaning: '' }) !== '', frameworkError({ name: 'x', meaning: 'y' }), frameworkError({ name: 'Free will?', meaning: '', status: 'open' })], [true, true, '', '']);
   const at = new Date(2026, 11, 10, 15).getTime();
   eq('updated dates in words', [updatedWord(at, '2026-12-10'), updatedWord(at, '2026-12-12'), updatedWord(at, '2027-01-02'), updatedWord(null, '2026-12-10')], ['Updated today', 'Updated Dec 10', 'Updated Dec 10, 2026', '']);
+}
+
+// Magnetism pieces: layers, statuses, links, taking out
+{
+  const P = (id, over) => ({ id, kind: 'framework', name: id, meaning: 'm', createdAt: 1, ...over });
+  const recs = [
+    P('reason', { layer: 'root' }),
+    P('growth', { layer: 'center', restsOn: ['reason'], createdAt: 2 }),
+    P('word', { layer: 'principles', restsOn: ['growth', 'gone', 'word'], sourceIds: ['hooker', 'growth'], conflictsWith: ['payback'] }),
+    P('payback', { layer: 'principles', status: 'retired', retiredAt: 5, retiredReason: 'Not enough reason behind it' }),
+    P('free', { layer: 'theology', status: 'open', meaning: '' }),
+    P('comfort', { layer: 'center', status: 'trying', createdAt: 3 }),
+    P('hooker', { layer: 'perspective' }),
+    P('old', { type: 'moral' }),
+    P('gone', { layer: 'root', deleted: true }),
+  ];
+  const m = magnetism(recs);
+  eq('layers in order with held pieces; open and taken out apart', [m.layers.map((g) => [g.layer.key, g.items.map((x) => x.id)]), m.open.map((x) => x.id), m.retired.map((x) => x.id)],
+    [[['root', ['reason']], ['center', ['growth', 'comfort']], ['principles', ['word', 'old']], ['perspective', ['hooker']]], ['free'], ['payback']]);
+  eq('status defaults to adopted; old morals become principles', [statusOf(recs[0]), statusOf({ status: 'nonsense' }), layerOf(recs[7]).key], ['adopted', 'adopted', 'principles']);
+  const lw = linksOf(recs, 'word');
+  eq('links leave out deleted pieces and itself', lw.restsOn.map((x) => x.id), ['growth']);
+  eq('conflicts show on both sides, and taking a piece out settles them', [lw.conflicts.map((x) => x.id), linksOf(recs, 'payback').conflicts.map((x) => x.id), linksOf(recs.map((r) => (r.id === 'payback' ? { ...r, status: 'trying' } : r)), 'word').conflicts.map((x) => x.id)], [[], ['word'], ['payback']]);
+  eq('supports and sources read both ways', [linksOf(recs, 'growth').supports.map((x) => x.id), linksOf(recs, 'hooker').feeds.map((x) => x.id)], [['word'], ['word']]);
+  eq('cleaned links: no self, no deleted, sources only isms and perspectives', cleanLinks(recs, 'word', { layer: 'principles', restsOn: ['word', 'gone', 'growth', 'growth'], conflictsWith: ['nope', 'payback'], sourceIds: ['hooker', 'growth'] }),
+    { restsOn: ['growth'], conflictsWith: ['payback'], sourceIds: ['hooker'] });
+  eq('a source has no sources of its own', cleanLinks(recs, 'hooker', { layer: 'perspective', sourceIds: ['hooker'] }).sourceIds, []);
+  eq('taking a piece out or moving its layer counts as a change; links alone do not', [frameworkChanged(recs[2], { ...recs[2], status: 'retired' }), frameworkChanged(recs[7], { ...recs[7], type: undefined, layer: 'principles' }), frameworkChanged(recs[2], { ...recs[2], restsOn: [] })], [true, false, false]);
+  const plans = [{ id: 'pl', kind: 'plan', horizon: '1y', title: 'P', period: '2027', frameworkIds: ['payback'], createdAt: 1, status: 'active' }];
+  const g = planGaps([...recs, ...plans], '2026-12-13');
+  eq('a plan resting only on a piece taken out counts as not built on one', g.noFramework.map((p) => p.id), ['pl']);
+  eq('unused lists adopted core pieces only', g.unused.map((f) => f.id).sort(), ['growth', 'old', 'reason', 'word']);
 }
 
 // Plans at 5 years, 1 year and 1 month
@@ -841,7 +873,7 @@ async function sendToLive(route, body) {
     carriedPeriod({ horizon: '1y', period: '2026' }, '2027-01-02'), carriedPeriod({ horizon: '5y', period: '2026' }, '2028-01-02'),
   ], ['2027-01', '2027-01', '2027', '2028']);
   const recs = [
-    { id: 'f1', kind: 'framework', name: 'Freedom' }, { id: 'f2', kind: 'framework', name: 'Stoicism' }, { id: 'f3', kind: 'framework', name: 'Gone', deleted: true },
+    { id: 'f1', kind: 'framework', name: 'Freedom' }, { id: 'f2', kind: 'framework', type: 'moral', name: 'Stoicism' }, { id: 'f3', kind: 'framework', name: 'Gone', deleted: true },
     { id: 'a', kind: 'plan', horizon: '1m', title: 'Jan', period: '2027-01', frameworkIds: ['f1'], createdAt: 2 },
     { id: 'b', kind: 'plan', horizon: '1m', title: 'Dec', period: '2026-12', frameworkIds: ['f3'], createdAt: 3 },
     { id: 'c', kind: 'plan', horizon: '1m', title: 'Nov', period: '2026-11', frameworkIds: ['f1'], createdAt: 1 },

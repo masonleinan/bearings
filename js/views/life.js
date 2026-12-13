@@ -3,7 +3,8 @@
 
 import { state, save, saveMany, stableId } from '../store.js';
 import {
-  ABOUT, TYPES, LIMITS, aboutSection, aboutBySection, frameworkGroups, frameworkError, typeOf, cleanText, cleanName, updatedWord,
+  ABOUT, LAYERS, STATUSES, RETIRE_REASONS, LIMITS, aboutSection, aboutBySection, magnetism, linksOf, cleanLinks, livePieces, activePieces,
+  layerOf, layerByKey, statusOf, frameworkError, cleanText, cleanName, updatedWord,
   HORIZONS, LIMITS_PLAN, horizonOf, above, periodLabel, periodChoices, periodEnded, carriedPeriod, livePlans, activePlans, plansAt,
   planError, planGaps, plansOnFramework, taskProgress, withPlan, frameworkChanged, changedUnder,
 } from '../life.js';
@@ -32,27 +33,76 @@ function aboutCard(a, rec, today) {
   </article>`;
 }
 
-function frameworkItem(f) {
+const names = (list) => list.map((r) => esc(statusOf(r) === 'retired' ? `${r.name} (taken out)` : r.name)).join(', ');
+const shortDate = (at) => (at ? new Date(at).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }) : '');
+const statusTitle = (r) => STATUSES.find((x) => x.key === statusOf(r))?.title || '';
+
+function pieceItem(f) {
+  const l = linksOf(state.life, f.id);
+  const source = layerOf(f).source;
   const n = plansOnFramework(state.life, f.id).length;
+  const bits = [
+    l.restsOn.length ? `Rests on ${names(l.restsOn)}` : '',
+    l.sources.length ? `Comes from ${names(l.sources)}` : '',
+    l.supports.length ? `Supports ${names(l.supports)}` : '',
+    source && l.feeds.length ? `Behind ${names(l.feeds)}` : '',
+  ].filter(Boolean);
+  const status = statusOf(f);
   return `<li class="fw-item">
     <div class="fw-body">
-      <h4>${esc(f.name)}</h4>
-      <div class="life-text">${paras(f.meaning)}</div>
-      ${f.inLife ? `<div class="fw-life"><span class="label">In my life</span><div class="life-text">${paras(f.inLife)}</div></div>` : ''}
-      <p class="hint">${n ? `Used by ${n} plan${n === 1 ? '' : 's'}` : 'No plan uses this yet'}</p>
+      <h4>${esc(f.name)}${status !== 'adopted' ? ` <span class="fw-status is-${status}">${esc(statusTitle(f))}</span>` : ''}</h4>
+      ${f.meaning ? `<div class="life-text">${paras(f.meaning)}</div>` : ''}
+      ${f.why ? `<div class="fw-life"><span class="label">Why I hold it</span><div class="life-text">${paras(f.why)}</div></div>` : ''}
+      ${f.inLife ? `<div class="fw-life"><span class="label">How it shows up</span><div class="life-text">${paras(f.inLife)}</div></div>` : ''}
+      ${bits.length ? `<p class="fw-links">${bits.join(' · ')}</p>` : ''}
+      ${l.conflicts.length ? `<p class="fw-conflict">Conflicts with ${names(l.conflicts)}</p>` : ''}
+      ${source ? '' : `<p class="hint">${n ? `Used by ${n} plan${n === 1 ? '' : 's'}` : 'No plan uses this yet'}</p>`}
     </div>
     <button class="btn small ghost" data-action="fw-edit" data-id="${esc(f.id)}" aria-label="${esc(`Edit ${f.name}`)}">Edit</button>
   </li>`;
 }
 
+function magnetismBlock() {
+  const m = magnetism(state.life);
+  const core = m.layers.filter((g) => !g.layer.source);
+  const sources = m.layers.filter((g) => g.layer.source);
+  const group = (g) => `<section class="fw-group" aria-label="${esc(g.layer.title)}">
+      <h3>${esc(g.layer.title)}</h3>
+      <ul class="fw-list">${g.items.map(pieceItem).join('')}</ul>
+    </section>`;
+  const empty = !core.length && !sources.length && !m.open.length && !m.retired.length;
+  return `<section class="block" aria-labelledby="h-fw">
+      <div class="block-head">
+        <h2 id="h-fw">Magnetism</h2>
+        <button class="btn primary small" data-action="fw-add">${icon('plus')}Add a piece</button>
+      </div>
+      <p class="hint">How Bearings guides you: your root, theology, center, principles and practices, each resting on the one above, with the isms and perspectives behind them. Your plans are built from these.</p>
+      ${empty ? '<div class="empty"><p>No pieces yet. Work them out with Claude, then add them here.</p></div>' : ''}
+      ${core.map(group).join('')}
+      ${m.open.length ? `<section class="fw-group" aria-label="Open questions">
+        <h3>Open questions</h3>
+        <ul class="fw-list">${m.open.map((f) => `<li class="fw-item">
+          <div class="fw-body"><h4>${esc(f.name)}</h4>
+            ${f.meaning ? `<div class="life-text">${paras(f.meaning)}</div>` : ''}
+            <p class="hint">${esc(layerOf(f).title)}</p></div>
+          <button class="btn small ghost" data-action="fw-edit" data-id="${esc(f.id)}" aria-label="${esc(`Edit ${f.name}`)}">Edit</button>
+        </li>`).join('')}</ul>
+      </section>` : ''}
+      ${sources.length ? `<section class="fw-sources" aria-label="Sources"><h3 class="fw-sources-head">Sources</h3>${sources.map(group).join('')}</section>` : ''}
+      ${m.retired.length ? `<details class="plan-finished"><summary>Taken out (${m.retired.length})</summary>
+        <ul class="plan-links">${m.retired.map((f) => `<li><span>${esc(f.name)} <span class="hint">${esc(layerOf(f).one)}, ${esc(shortDate(f.retiredAt))}${f.retiredReason ? `: ${esc(f.retiredReason)}` : ''}</span></span>
+          <span class="hint"><button class="btn small ghost" data-action="fw-restore" data-id="${esc(f.id)}">Bring back</button></span></li>`).join('')}</ul>
+      </details>` : ''}
+    </section>`;
+}
+
 export function render(ctx) {
   const about = aboutBySection(state.life);
-  const groups = frameworkGroups(state.life);
   return `<section class="page page-life">
     <header class="page-head">
       <div>
         <h1>Plans</h1>
-        <p class="lede">Who you are now and what you stand for. Your 5-year, 1-year and monthly plans are built from these.</p>
+        <p class="lede">Who you are now and what guides you. Your 5-year, 1-year and monthly plans are built from these.</p>
       </div>
     </header>
 
@@ -62,19 +112,7 @@ export function render(ctx) {
       <div class="life-grid">${ABOUT.map((a) => aboutCard(a, about.get(a.key), ctx.today)).join('')}</div>
     </section>
 
-    <section class="block" aria-labelledby="h-fw">
-      <div class="block-head">
-        <h2 id="h-fw">Frameworks</h2>
-        <button class="btn primary small" data-action="fw-add">${icon('plus')}Add a framework</button>
-      </div>
-      <p class="hint">Your beliefs, morals, the isms you align with, and other ways you see things. Your plans should line up with these.</p>
-      ${groups.length
-        ? groups.map((g) => `<section class="fw-group" aria-label="${esc(g.type.many)}">
-            <h3>${esc(g.type.many)}</h3>
-            <ul class="fw-list">${g.items.map(frameworkItem).join('')}</ul>
-          </section>`).join('')
-        : `<div class="empty"><p>No frameworks yet. Add one, or work them out with Claude and have them entered.</p></div>`}
-    </section>
+    ${magnetismBlock()}
 
     ${plansBlock(ctx)}
   </section>`;
@@ -82,7 +120,10 @@ export function render(ctx) {
 
 /* ---------- Plans ---------- */
 
-const fwName = (id) => state.life.find((r) => r.id === id && !r.deleted && r.kind === 'framework')?.name || null;
+const fwName = (id) => {
+  const f = state.life.find((r) => r.id === id && !r.deleted && r.kind === 'framework');
+  return f ? (statusOf(f) === 'retired' ? `${f.name} (taken out)` : f.name) : null;
+};
 const planTitle = (id) => livePlans(state.life).find((p) => p.id === id)?.title || null;
 const isRepeating = (t) => !!ruleOf(t);
 
@@ -127,10 +168,10 @@ function planCard(p, today) {
     </header>
     ${p.done ? `<div class="plan-done"><span class="label">Done looks like</span><div class="life-text">${paras(p.done)}</div></div>` : ''}
     ${parent ? `<p class="plan-meta"><span class="label">Serves</span> ${esc(parent)}</p>` : ''}
-    <p class="plan-meta">${fws.length ? `<span class="label">From</span> ${fws.map(esc).join(' · ')}` : '<span class="plan-warn">Not built from a framework yet</span>'}</p>
+    <p class="plan-meta">${fws.length ? `<span class="label">From</span> ${fws.map(esc).join(' · ')}` : '<span class="plan-warn">Not built on a Magnetism piece yet</span>'}</p>
     ${linkedList(p, today.slice(0, 7))}
     ${changed.length ? `<div class="plan-review" role="group" aria-label="${esc(`Check it still fits: ${p.title}`)}">
-      <span>You changed ${esc(changed.map((f) => f.name).join(' and '))}. Does this plan still fit?</span>
+      <span>${changed.every((f) => statusOf(f) === 'retired') ? 'You took out' : 'You changed'} ${esc(changed.map((f) => f.name).join(' and '))}. Does this plan still fit?</span>
       <button class="btn small" data-action="plan-fits" data-id="${esc(p.id)}">Still fits</button>
       <button class="btn small ghost" data-action="plan-edit" data-id="${esc(p.id)}">Edit it</button>
     </div>` : ''}
@@ -149,8 +190,8 @@ function plansBlock(ctx) {
     .sort((a, b) => (b.closedAt || 0) - (a.closedAt || 0));
   const notes = [];
   if (gaps.ended.length) notes.push(`${gaps.ended.length} plan${gaps.ended.length === 1 ? '\'s' : 's\''} time is over: mark ${gaps.ended.length === 1 ? 'it' : 'each'} done, carry it on, or drop it.`);
-  if (gaps.noFramework.length) notes.push(`${gaps.noFramework.length} plan${gaps.noFramework.length === 1 ? ' isn\'t' : 's aren\'t'} built from a framework yet.`);
-  if (gaps.recheck.length) notes.push(`${gaps.recheck.length} plan${gaps.recheck.length === 1 ? ' is' : 's are'} built on a framework you changed: check ${gaps.recheck.length === 1 ? 'it still fits' : 'each still fits'}.`);
+  if (gaps.noFramework.length) notes.push(`${gaps.noFramework.length} plan${gaps.noFramework.length === 1 ? ' isn\'t' : 's aren\'t'} built on a Magnetism piece yet.`);
+  if (gaps.recheck.length) notes.push(`${gaps.recheck.length} plan${gaps.recheck.length === 1 ? ' is' : 's are'} built on a piece you changed: check ${gaps.recheck.length === 1 ? 'it still fits' : 'each still fits'}.`);
   if (gaps.unused.length && activePlans(state.life).length) notes.push(`No plan uses ${gaps.unused.map((f) => f.name).join(', ')} yet.`);
   return `<section class="block" aria-labelledby="h-plans">
     <div class="block-head">
@@ -207,67 +248,148 @@ onAction('about-edit', (el) => {
   });
 });
 
-/* ---------- Frameworks ---------- */
+/* ---------- Magnetism pieces ---------- */
 
-onAction('fw-add', () => frameworkDialog(null));
+onAction('fw-add', () => pieceDialog(null));
 onAction('fw-edit', (el) => {
   const f = findLife(el.dataset.id);
-  if (f) frameworkDialog(f);
+  if (f) pieceDialog(f);
 });
 
-function frameworkDialog(f) {
-  const type = typeOf(f?.type || 'belief').key;
+const radios = (name, list, chosen) => `<div class="day-chips">${list.map((x) => `<label class="day-chip fw-chip"><input type="radio" name="${name}" value="${x.key}" ${x.key === chosen ? 'checked' : ''}><span>${esc(x.one || x.title)}</span></label>`).join('')}</div>`;
+const pickList = (name, list, chosen) => `<div class="check-list">${list.map((r) => `<label class="opt"><input type="checkbox" name="${name}" value="${esc(r.id)}" ${chosen.includes(r.id) ? 'checked' : ''}><span>${esc(r.name)} <span class="hint">${esc(layerOf(r).one)}</span></span></label>`).join('')}</div>`;
+
+function pieceDialog(f) {
+  const layer = layerOf(f || { layer: 'principles' }).key;
+  const status = f ? statusOf(f) : 'trying';
+  const others = activePieces(state.life).filter((r) => r.id !== f?.id);
+  const core = others.filter((r) => !layerOf(r).source);
+  const sources = others.filter((r) => layerOf(r).source);
+  const l = f ? linksOf(state.life, f.id) : { conflicts: [] };
+  const conflictIds = l.conflicts.map((r) => r.id);
+  const linkBlock = (name, title, hint, list, chosen, extra = '') => `<details class="field fw-pick" ${extra} ${chosen.length ? 'open' : ''}>
+      <summary><span class="label">${title}</span> <span class="hint" data-count="${name}">${chosen.length ? `${chosen.length} chosen` : ''}</span></summary>
+      <p class="hint">${hint}</p>
+      ${list.length ? pickList(name, list, chosen) : '<p class="hint">Nothing to pick yet.</p>'}
+    </details>`;
   const d = openDialog(`<form class="editor life-editor" novalidate>
-    <header class="editor-head"><h2 id="dlg-title">${f ? 'Edit framework' : 'Add a framework'}</h2>${closeButton}</header>
-    <fieldset class="field fw-types"><legend class="label">Kind</legend>
-      <div class="day-chips">${TYPES.map((t) => `<label class="day-chip fw-chip"><input type="radio" name="type" value="${t.key}" ${t.key === type ? 'checked' : ''}><span>${esc(t.one)}</span></label>`).join('')}</div>
-      <p class="hint fw-type-hint">${esc(typeOf(type).hint)}</p>
-    </fieldset>
-    <label class="field"><span class="label">Name</span>
-      <input name="name" class="title-input" value="${esc(f?.name || '')}" placeholder="Keep my word" maxlength="${LIMITS.name}" autocomplete="off" ${f ? '' : 'autofocus'}></label>
-    <label class="field"><span class="label">What it means to me</span>
-      <textarea name="meaning" rows="4" maxlength="${LIMITS.meaning}">${esc(f?.meaning || '')}</textarea></label>
-    <label class="field"><span class="label">How it shows up in my life <span class="opt-tag">optional</span></span>
-      <textarea name="inLife" rows="3" maxlength="${LIMITS.inLife}" placeholder="What I do, or want to do, because of it">${esc(f?.inLife || '')}</textarea></label>
-    ${f ? (() => {
-      const on = plansOnFramework(state.life, f.id);
-      return on.length ? `<div class="field"><span class="label">Plans built on this</span>
-        <p class="hint">If you change it, these show under Needs a look so you can check each still fits.</p>
-        <ul class="plan-links">${on.map((p) => `<li><span>${esc(p.title)}</span><span class="hint">${esc(periodLabel(p))}</span></li>`).join('')}</ul></div>` : '';
-    })() : ''}
+    <header class="editor-head"><h2 id="dlg-title">${f ? 'Edit piece' : 'Add a piece'}</h2>${closeButton}</header>
+    <div class="fw-step" data-step="edit">
+      <fieldset class="field fw-types"><legend class="label">Layer</legend>
+        ${radios('layer', LAYERS, layer)}
+        <p class="hint fw-type-hint">${esc(layerByKey(layer).hint)}</p>
+      </fieldset>
+      ${status === 'retired' ? '' : `<fieldset class="field fw-types"><legend class="label">Status</legend>
+        ${radios('status', STATUSES, status)}
+        <p class="hint fw-status-hint">${esc(STATUSES.find((x) => x.key === status).hint)}</p>
+      </fieldset>`}
+      <label class="field"><span class="label">Name</span>
+        <input name="name" class="title-input" value="${esc(f?.name || '')}" placeholder="Keep my word" maxlength="${LIMITS.name}" autocomplete="off" ${f ? '' : 'autofocus'}></label>
+      <label class="field"><span class="label" data-role="meaning-label">${layerByKey(layer).source ? 'What it means to me, and my variation' : 'What it says'}</span>
+        <textarea name="meaning" rows="3" maxlength="${LIMITS.meaning}">${esc(f?.meaning || '')}</textarea></label>
+      <label class="field"><span class="label">Why I hold it <span class="opt-tag">optional</span></span>
+        <textarea name="why" rows="3" maxlength="${LIMITS.why}" placeholder="The reasoning behind it">${esc(f?.why || '')}</textarea></label>
+      <label class="field"><span class="label">How it shows up in my life <span class="opt-tag">optional</span></span>
+        <textarea name="inLife" rows="2" maxlength="${LIMITS.inLife}">${esc(f?.inLife || '')}</textarea></label>
+      ${linkBlock('restsOn', 'Rests on', 'The pieces this one depends on.', core, f?.restsOn || [])}
+      ${linkBlock('sourceIds', 'Comes from', 'The isms and perspectives behind it.', sources, f?.sourceIds || [], `data-role="sources" ${layerByKey(layer).source ? 'hidden' : ''}`)}
+      ${linkBlock('conflictsWith', 'Conflicts with', 'Pieces it pulls against. Marking it here shows on both.', others, conflictIds)}
+      ${f ? (() => {
+        const on = plansOnFramework(state.life, f.id);
+        return on.length ? `<div class="field"><span class="label">Plans built on this</span>
+          <p class="hint">If you change it, these show under Needs a look so you can check each still fits.</p>
+          <ul class="plan-links">${on.map((p) => `<li><span>${esc(p.title)}</span><span class="hint">${esc(periodLabel(p))}</span></li>`).join('')}</ul></div>` : '';
+      })() : ''}
+    </div>
+    <div class="fw-step fw-confirm" data-step="confirm" hidden></div>
     <p class="form-error" role="alert"></p>
     <footer class="editor-actions">
+      ${f && status !== 'retired' ? '<button type="button" class="btn ghost" data-role="retire">Take it out</button>' : ''}
       ${f ? '<button type="button" class="btn ghost danger" data-role="delete">Delete</button>' : ''}
       <span class="spacer"></span>
+      <button type="button" class="btn cancel" data-role="back" hidden>Back</button>
       <button type="button" class="btn cancel" data-role="close">Cancel</button>
-      <button type="submit" class="btn primary">${f ? 'Save' : 'Add'}</button>
+      <button type="submit" class="btn primary" data-role="go">Next</button>
     </footer>
   </form>`);
   const form = d.querySelector('form');
   const el = form.elements;
+  const editStep = form.querySelector('[data-step="edit"]');
+  const confirmStep = form.querySelector('[data-step="confirm"]');
+  const go = form.querySelector('[data-role="go"]');
+  const back = form.querySelector('[data-role="back"]');
+  const checked = (name) => [...form.querySelectorAll(`input[name="${name}"]:checked`)].map((x) => x.value);
   wireClose(d);
   form.addEventListener('change', (e) => {
-    if (e.target.name === 'type') form.querySelector('.fw-type-hint').textContent = typeOf(e.target.value).hint;
+    if (e.target.name === 'layer') {
+      const lay = layerByKey(e.target.value);
+      form.querySelector('.fw-type-hint').textContent = lay.hint;
+      form.querySelector('[data-role="sources"]').hidden = !!lay.source;
+      form.querySelector('[data-role="meaning-label"]').textContent = lay.source ? 'What it means to me, and my variation' : 'What it says';
+    }
+    if (e.target.name === 'status') form.querySelector('.fw-status-hint').textContent = STATUSES.find((x) => x.key === e.target.value).hint;
+    const count = form.querySelector(`[data-count="${e.target.name}"]`);
+    if (count) { const n = checked(e.target.name).length; count.textContent = n ? `${n} chosen` : ''; }
   });
+  const showStep = (confirming) => {
+    editStep.hidden = confirming;
+    confirmStep.hidden = !confirming;
+    back.hidden = !confirming;
+    go.textContent = confirming ? (f ? 'Save' : 'Add') : 'Next';
+    form.querySelectorAll('[data-role="retire"], [data-role="delete"]').forEach((b) => { b.hidden = confirming; });
+    showError(form, '');
+  };
+  back.addEventListener('click', () => showStep(false));
+  let draft = null;
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
-    const draft = {
-      type: typeOf(form.querySelector('input[name="type"]:checked')?.value).key,
-      name: cleanName(el.name.value),
-      meaning: cleanText(el.meaning.value, LIMITS.meaning),
-      inLife: cleanText(el.inLife.value, LIMITS.inLife),
-    };
-    const problem = frameworkError(draft);
-    if (problem) return showError(form, problem);
-    const changed = f && frameworkChanged(f, draft);
+    if (confirmStep.hidden) {
+      const lay = form.querySelector('input[name="layer"]:checked')?.value || layer;
+      const next = {
+        layer: lay,
+        status: status === 'retired' ? 'retired' : (form.querySelector('input[name="status"]:checked')?.value || 'trying'),
+        name: cleanName(el.name.value),
+        meaning: cleanText(el.meaning.value, LIMITS.meaning),
+        why: cleanText(el.why.value, LIMITS.why),
+        inLife: cleanText(el.inLife.value, LIMITS.inLife),
+      };
+      const problem = frameworkError(next);
+      if (problem) return showError(form, problem);
+      const conflictsWith = checked('conflictsWith');
+      Object.assign(next, cleanLinks(state.life, f?.id, { ...next, restsOn: checked('restsOn'), conflictsWith, sourceIds: checked('sourceIds') }));
+      draft = next;
+      const byId = new Map(livePieces(state.life).map((r) => [r.id, r]));
+      const list = (ids) => ids.map((x) => byId.get(x)).filter(Boolean);
+      const supports = f ? linksOf(state.life, f.id).supports : [];
+      const changed = f && frameworkChanged(f, next);
+      const plans = f ? plansOnFramework(state.life, f.id).length : 0;
+      const row = (label, items, cls = '') => `<li class="${cls}"><span class="label">${label}</span> ${items.length ? names(items) : '<span class="hint">nothing</span>'}</li>`;
+      confirmStep.innerHTML = `<p><b>${esc(next.name)}</b> <span class="hint">${esc(layerByKey(next.layer).one)}${next.status !== 'retired' ? `, ${esc(STATUSES.find((x) => x.key === next.status).title.toLowerCase())}` : ''}</span></p>
+        <p class="hint">Check what it links to before it's saved.</p>
+        <ul class="fw-confirm-list">
+          ${row('Rests on', list(next.restsOn))}
+          ${layerByKey(next.layer).source ? '' : row('Comes from', list(next.sourceIds))}
+          ${row('Conflicts with', list(next.conflictsWith), next.conflictsWith.length ? 'fw-conflict' : '')}
+          ${f ? row('Supports', supports) : ''}
+        </ul>
+        ${changed && plans ? `<p class="hint">${plans === 1 ? '1 plan is' : `${plans} plans are`} built on it and will show under Needs a look.</p>` : ''}`;
+      return showStep(true);
+    }
+    const next = draft;
+    // A conflict unmarked here may have been marked on the other piece: clear it there too.
+    const unmarked = f ? linksOf(state.life, f.id).conflicts.filter((r) => !next.conflictsWith.includes(r.id) && (r.conflictsWith || []).includes(f.id)) : [];
+    const changed = f && frameworkChanged(f, next);
     const toCheck = changed ? plansOnFramework(state.life, f.id).length : 0;
     await withUndo(async () => {
-      await save('life', { ...(f || { kind: 'framework' }), ...draft, ...(changed ? { changedAt: Date.now() } : {}) });
+      for (const r of unmarked) await save('life', { ...r, conflictsWith: (r.conflictsWith || []).filter((x) => x !== f.id) }, { quiet: true });
+      const { type, ...base } = f || { kind: 'framework' };
+      await save('life', { ...base, ...next, ...(changed ? { changedAt: Date.now() } : {}) });
       closeDialog();
-      if (!f) return `Added ${draft.name}`;
-      return toCheck ? `Saved ${draft.name}. ${toCheck === 1 ? '1 plan' : `${toCheck} plans`} built on it to check, under My plans` : `Saved ${draft.name}`;
+      if (!f) return `Added ${next.name}`;
+      return toCheck ? `Saved ${next.name}. ${toCheck === 1 ? '1 plan' : `${toCheck} plans`} built on it to check, under My plans` : `Saved ${next.name}`;
     });
   });
+  form.querySelector('[data-role="retire"]')?.addEventListener('click', () => retireDialog(f));
   wireDelete(d.querySelector('[data-role="delete"]'), async () => {
     await withUndo(async () => {
       await save('life', { ...f, deleted: true });
@@ -276,6 +398,50 @@ function frameworkDialog(f) {
     });
   });
 }
+
+// Taking a piece out keeps it, with why and when, so you can see how your magnetism changed.
+function retireDialog(f) {
+  const d = openDialog(`<form class="editor life-editor" novalidate>
+    <header class="editor-head"><h2 id="dlg-title">Take out ${esc(f.name)}</h2>${closeButton}</header>
+    <p class="hint">It moves to Taken out with the reason and date. You can bring it back.</p>
+    <fieldset class="field"><legend class="label">Why</legend>
+      ${RETIRE_REASONS.map((r, i) => `<label class="opt"><input type="radio" name="reason" value="${r.key}" ${i === 0 ? 'checked' : ''}><span>${esc(r.title)}</span></label>`).join('')}
+    </fieldset>
+    <label class="field"><span class="label">In a line <span class="opt-tag">optional</span></span>
+      <input name="note" maxlength="${LIMITS.reason}" placeholder="What it conflicted with, or what was missing" autocomplete="off"></label>
+    <p class="form-error" role="alert"></p>
+    <footer class="editor-actions">
+      <span class="spacer"></span>
+      <button type="button" class="btn cancel" data-role="close">Cancel</button>
+      <button type="submit" class="btn primary">Take it out</button>
+    </footer>
+  </form>`);
+  const form = d.querySelector('form');
+  wireClose(d);
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const key = form.querySelector('input[name="reason"]:checked')?.value || 'other';
+    const note = cleanName(form.elements.note.value).slice(0, LIMITS.reason);
+    const title = RETIRE_REASONS.find((r) => r.key === key).title;
+    const reason = key === 'other' ? (note || title) : (note ? `${title}: ${note}` : title);
+    const n = plansOnFramework(state.life, f.id).length;
+    await withUndo(async () => {
+      await save('life', { ...f, status: 'retired', retiredFrom: statusOf(f), retiredReason: reason, retiredAt: Date.now(), changedAt: Date.now() });
+      closeDialog();
+      return n ? `Took out ${f.name}. ${n === 1 ? '1 plan' : `${n} plans`} built on it to check` : `Took out ${f.name}`;
+    });
+  });
+}
+
+onAction('fw-restore', async (el) => {
+  const f = findLife(el.dataset.id);
+  if (!f) return;
+  const { retiredReason, retiredAt, retiredFrom, ...rest } = f;
+  await withUndo(async () => {
+    await save('life', { ...rest, status: retiredFrom || 'trying', changedAt: Date.now() });
+    return `Brought back ${f.name}`;
+  });
+});
 
 /* ---------- Adding and editing a plan ---------- */
 
@@ -327,7 +493,7 @@ function linkables() {
 function planDialog(p) {
   const today = todayKey();
   const horizon = p?.horizon || '1y';
-  const fws = state.life.filter((r) => !r.deleted && r.kind === 'framework');
+  const fws = activePieces(state.life).filter((r) => statusOf(r) !== 'open' || (p?.frameworkIds || []).includes(r.id));
   const { tasks, money } = linkables();
   const linkedN = (id) => [...tasks, ...money].filter((x) => (x.planIds || []).includes(id)).length;
   const periodOptions = (h, chosen) => {
@@ -357,8 +523,8 @@ function planDialog(p) {
       <textarea name="done" rows="3" maxlength="${LIMITS_PLAN.done}" placeholder="How you'll know it happened">${esc(p?.done || '')}</textarea></label>
     <label class="field field-inline" data-show="parent" ${above(horizon) ? '' : 'hidden'}><span class="label">Serves</span><select name="parentId">${parentOptions(horizon, p?.parentId)}</select></label>
     <fieldset class="field"><legend class="label">Built from</legend>
-      ${fws.length ? `<div class="check-list">${fws.map((f) => check('fw', f.id, f.name, (p?.frameworkIds || []).includes(f.id), typeOf(f.type).one)).join('')}</div>`
-        : '<p class="hint">No frameworks yet. Add them above the plans.</p>'}
+      ${fws.length ? `<div class="check-list">${fws.map((f) => check('fw', f.id, f.name, (p?.frameworkIds || []).includes(f.id), layerOf(f).one)).join('')}</div>`
+        : '<p class="hint">No Magnetism pieces yet. Add them above the plans.</p>'}
     </fieldset>
     <details class="field plan-link-pick" ${p && linkedN(p.id) ? 'open' : ''}><summary class="label">Linked tasks and money goals${p && linkedN(p.id) ? ` (${linkedN(p.id)})` : ''}</summary>
       <p class="hint">What carries this plan out. A repeating task stays linked as it repeats.</p>
