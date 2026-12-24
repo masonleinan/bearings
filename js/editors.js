@@ -13,7 +13,7 @@ import { withUndo } from './undo.js';
 import { changeDone, skipTask } from './done.js';
 import { origins } from './jump.js';
 import { bringBack, catchUp } from './aside.js';
-import { dayChange, followSeries, withDayChange, scopeSwap, movedDays } from './plan.js';
+import { dayChange, followSeries, withDayChange, scopeSwap, movedDays, eventOccurrences } from './plan.js';
 
 const LENGTHS = [15, 30, 45, 60, 90, 120, 180, 240];
 const lengthLabel = (m) =>
@@ -523,6 +523,7 @@ export function openTaskEditor(task, preset = {}) {
 export function openEventEditor(ev, preset = {}) {
   const today = todayKey();
   const occ = ev && ruleOf(ev) ? preset.occurrenceDate || null : null;
+  const all = !!occ && !!preset.all; // opened on a day, but for all of them
   const ex = occ ? ev.exceptions?.[occ] || {} : {};
   const startDefault = preset.start ?? defaultStart(preset.date || today, today, nowMinutes());
   const base = ev || {
@@ -537,13 +538,9 @@ export function openEventEditor(ev, preset = {}) {
     exceptions: {},
     ...preset.fields, // from quick add, already filled in
   };
-  const v = {
-    title: ex.title ?? base.title,
-    rule: ruleOf(base),
-    categoryId: 'categoryId' in ex ? ex.categoryId : base.categoryId,
-    start: ex.start ?? base.start,
-    end: ex.end ?? base.end,
-  };
+  const dayValues = { title: ex.title ?? base.title, categoryId: ('categoryId' in ex ? ex.categoryId : base.categoryId) ?? null, start: ex.start ?? base.start, end: ex.end ?? base.end };
+  const seriesValues = { title: base.title, categoryId: base.categoryId ?? null, start: base.start, end: base.end };
+  const v = { ...(all ? seriesValues : dayValues), rule: ruleOf(base) };
   const d = openDialog(`
   <form class="editor" novalidate>
     <header class="editor-head">
@@ -556,8 +553,8 @@ export function openEventEditor(ev, preset = {}) {
     <div class="field"><span class="label" id="ecat">Category</span>
       <div class="cat-chips" role="radiogroup" aria-labelledby="ecat">${categoryChips(v.categoryId)}</div></div>
     ${occ ? `<fieldset class="field"><legend class="label">Change</legend>
-      <label class="opt"><input type="radio" name="scope" value="one" checked><span>Only ${fmtLong(occ)}</span></label>
-      <label class="opt"><input type="radio" name="scope" value="all"><span>All of them</span></label></fieldset>` : ''}
+      <label class="opt"><input type="radio" name="scope" value="one" ${all ? '' : 'checked'}><span>Only ${fmtLong(occ)}</span></label>
+      <label class="opt"><input type="radio" name="scope" value="all" ${all ? 'checked' : ''}><span>All of them</span></label></fieldset>` : ''}
     <fieldset class="field" data-show="series">
       <legend class="label">Repeats</legend>
       <div class="choice-row">
@@ -626,8 +623,6 @@ export function openEventEditor(ev, preset = {}) {
   // Switching between "Only this day" and "All of them" shows that choice's title, category and
   // times, so saving all of them doesn't copy one day's changes onto every day.
   if (occ) {
-    const dayValues = { title: v.title, categoryId: v.categoryId ?? null, start: v.start, end: v.end };
-    const seriesValues = { title: base.title, categoryId: base.categoryId ?? null, start: base.start, end: base.end };
     form.addEventListener('change', (e) => {
       if (e.target.name !== 'scope') return;
       const shown = { title: f.title.value, categoryId: checkedValue(form, 'categoryId') || null, start: parseTime(f.start.value), end: parseEnd(f.end.value) };
@@ -657,25 +652,55 @@ export function openEventEditor(ev, preset = {}) {
     });
   }
 
+  // The form to save, and the event as it is now. Saved somewhere else since it was opened, the form first
+  // catches up with that, as a task's does. Null when it has to be looked at again: what was typed for one
+  // day would go somewhere else than the form said.
+  const check = () => {
+    const cur = latest(ev, findEvent);
+    if (!ev || cur.updatedAt === ev.updatedAt) return { form, cur, words: '' };
+    const one = !!occ && scope() === 'one';
+    const on = (e) => !!preset.occurrenceDate && !!ruleOf(e) && eventOccurrences([e], preset.occurrenceDate).length > 0;
+    const comesUp = on({ ...cur, exceptions: {} });
+    // A day given another date here is on its own from now on, whatever became of the others.
+    if (one && !comesUp && f.date.value && f.date.value !== occ) return { form, cur, words: 'What was changed somewhere else since is kept too.' };
+    const out = one && comesUp && on(ev) && !on(cur);
+    const draw = (e) => openEventEditor(e, { ...preset, all: !!occ && !one, occurrenceDate: comesUp || e === ev ? preset.occurrenceDate : null });
+    const since = catchUp('event', () => draw(cur), occ && !one ? () => draw(ev) : null);
+    const front = dialog().querySelector('form');
+    const problem = out ? 'This day was taken out or moved somewhere else since. Save again to put it back.'
+      : one && !comesUp ? `This no longer comes up on ${fmtLong(occ)}: its days were changed somewhere else since. ${ruleOf(cur) ? 'Saving now changes all of them.' : "It's one event now, and saving changes that one."}`
+        : front.elements.scope && !occ ? 'The days this comes up on were changed somewhere else since. Check it, then save again.'
+          : since.lost ? 'Check it, then save again.' : '';
+    if (!problem) return { form: front, cur, words: since.words };
+    showError(front, problem);
+    return null;
+  };
+
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
-    const title = f.title.value.trim();
-    const categoryId = checkedValue(form, 'categoryId') || null;
-    const start = parseTime(f.start.value);
-    const end = parseEnd(f.end.value);
-    if (!title) return showError(form, 'Give the event a name.');
-    if (start == null || end == null || end <= start) return showError(form, 'Set an end time after the start time.');
-    const overlapOk = f.overlapOk.checked;
-    const rule = repeating() ? readRule(form, false) : null;
-    const startDate = f.startDate.value || today;
+    const at = check();
+    if (at) await saveEvent(at);
+  });
+
+  const saveEvent = async ({ form: now, cur, words }) => {
+    const n = now.elements;
+    const one = !!occ && checkedValue(now, 'scope') === 'one';
+    const title = n.title.value.trim();
+    const categoryId = checkedValue(now, 'categoryId') || null;
+    const start = parseTime(n.start.value);
+    const end = parseEnd(n.end.value);
+    if (!title) return showError(now, 'Give the event a name.');
+    if (start == null || end == null || end <= start) return showError(now, 'Set an end time after the start time.');
+    const overlapOk = n.overlapOk.checked;
+    const rule = !one && checkedValue(now, 'repeat') === 'repeats' ? readRule(now, false) : null;
+    const startDate = n.startDate.value || today;
     if (rule) {
       const err = ruleError(rule, startDate);
-      if (err) return showError(form, err);
+      if (err) return showError(now, err);
     }
     await withUndo(async (close) => {
-      if (occ && scope() === 'one') {
-        const date = f.date.value || occ;
-        const cur = latest(ev, findEvent);
+      if (one) {
+        const date = n.date.value || occ;
         let exceptions = { ...(cur.exceptions || {}) };
         if (date === occ) {
           exceptions = withDayChange(exceptions, occ, dayChange(cur, { title, categoryId, start, end }));
@@ -683,9 +708,8 @@ export function openEventEditor(ev, preset = {}) {
           exceptions[occ] = { cancelled: true };
           await save('events', { title, categoryId, repeat: 'once', date, start, end, from: ev.id, overlapOk });
         }
-        await save('events', { ...cur, exceptions, overlapOk });
+        await save('events', { ...cur, exceptions, ...(overlapOk === !!base.overlapOk ? {} : { overlapOk }) });
       } else {
-        const cur = latest(ev, findEvent);
         const exceptions = cur ? followSeries(cur.exceptions, cur) : {};
         const rec = { ...(cur || (base.typed ? { typed: base.typed } : {})), title, categoryId, repeat: rule || 'once', start, end, overlapOk, exceptions };
         delete rec.days; // older weekly events kept their days here; the rule has them now
@@ -693,15 +717,15 @@ export function openEventEditor(ev, preset = {}) {
           rec.startDate = startDate;
           delete rec.date;
         } else {
-          rec.date = f.date.value || today;
+          rec.date = n.date.value || today;
         }
         await save('events', rec);
       }
       close();
       preset.saved?.();
-      return ev ? 'Event saved' : 'Event added';
+      return `${ev ? 'Event saved' : 'Event added'}${words ? `. ${words}` : ''}`;
     }, { undone: preset.undone });
-  });
+  };
 
   wireClose(d);
   wireDelete(
@@ -711,6 +735,10 @@ export function openEventEditor(ev, preset = {}) {
       await withUndo(async (close) => {
         if (occ && scope() === 'one') {
           const cur = latest(ev, findEvent);
+          if (findEvent(ev.id)?.deleted) { // saving it would bring all the others back
+            close();
+            return 'This event was already deleted somewhere else';
+          }
           await save('events', { ...cur, exceptions: { ...(cur.exceptions || {}), [occ]: { cancelled: true } } });
         } else {
           await remove('events', ev.id);

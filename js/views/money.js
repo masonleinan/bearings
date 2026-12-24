@@ -1,7 +1,7 @@
 // Money: your accounts, the files you import from your banks, and the transactions in them.
 // Files are read here on the device; only each transaction's date, amount and description are kept.
 
-import { state, save, saveMany, live, stableId } from '../store.js';
+import { state, save, saveMany, live, stableId, onTopOf } from '../store.js';
 import { reconcile } from '../alerts.js';
 import {
   KINDS, kindName, fmtMoney, fmtSigned, parseMoney, readCsv, findHeader, guessColumns, guessFromRows, csvItems,
@@ -221,14 +221,14 @@ function accountDialog(a) {
       balance = null;
     }
     await withUndo(async (close) => {
-      await save('accounts', { ...(a || { lastImportAt: null, fileKeys: [], csv: null }), name, kind: f.kind.value, balance });
+      await save('accounts', onTopOf('accounts', a, { ...(a || { lastImportAt: null, fileKeys: [], csv: null }), name, kind: f.kind.value, balance }));
       close();
       return a ? 'Account saved' : `Added ${name}`;
     });
   });
   wireDelete(d.querySelector('[data-role="delete"]'), async () => {
     await withUndo(async (close) => {
-      await save('accounts', { ...a, deleted: true }, { quiet: true });
+      await save('accounts', onTopOf('accounts', a, { ...a, deleted: true }), { quiet: true });
       await saveMany('transactions', txnsOf(a.id).map((t) => ({ ...t, deleted: true })));
       close();
       return `Deleted ${a.name}${n ? ` and ${plural(n, 'transaction')}` : ''}`;
@@ -319,13 +319,13 @@ function txnDialog(t) {
     const categoryId = f.cat.value || null;
     const otherAccountId = categoryId === TRANSFER ? f.other.value || null : null;
     await withUndo(async (close) => {
-      const saved = await save('transactions', {
+      const saved = await save('transactions', onTopOf('transactions', t, {
         ...(t || { source: 'hand', categoryId: null, sortedBy: null, note: '' }),
         accountId: f.account.value,
         date: f.date.value,
         description: f.description.value.trim().slice(0, 200),
         amount,
-      });
+      }));
       const learnIt = !form.querySelector('[data-show="learn"]').hidden && f.learn.checked;
       if ((categoryId || '') !== startCat || (otherAccountId || '') !== (categoryId === TRANSFER ? startOther : '')) {
         await setCategory(saved, categoryId, { otherAccountId, learnIt });
@@ -342,10 +342,11 @@ function txnDialog(t) {
   });
   wireDelete(d.querySelector('[data-role="delete"]'), async () => {
     await withUndo(async (close) => {
-      const partner = t.pairId ? state.transactions.find((x) => x.id === t.pairId && !x.deleted) : null;
-      const gone = [{ ...t, deleted: true }];
+      const now = onTopOf('transactions', t, t);
+      const partner = now.pairId ? state.transactions.find((x) => x.id === now.pairId && !x.deleted) : null;
+      const gone = [{ ...now, deleted: true }];
       if (partner?.source === 'auto') gone.push({ ...partner, deleted: true });
-      else if (t.source === 'auto' && partner) gone.push({ ...partner, pairId: null, noPair: true });
+      else if (now.source === 'auto' && partner) gone.push({ ...partner, pairId: null, noPair: true });
       await saveMany('transactions', gone);
       close();
       return partner?.source === 'auto' ? `Transaction deleted, with its other side in ${account(partner.accountId)?.name || 'the other account'}` : 'Transaction deleted';

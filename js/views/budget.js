@@ -1,7 +1,7 @@
 // Money's budget: this month's spending against each category's budget, sorting transactions
 // into categories (Bearings learns from what you sort), and editing the categories.
 
-import { state, save, saveMany, live, stableId, uid, wasUndone } from '../store.js';
+import { state, save, saveMany, live, stableId, uid, wasUndone, onTopOf } from '../store.js';
 import {
   INCOME, TRANSFER, moneyCategories, isFixed, budgetFor, monthSummary, sortKey, autoSort, guessOtherAccount, currentBalance, budgetMonthShown,
 } from '../budget.js';
@@ -286,11 +286,11 @@ function editDialog() {
       const next = { id: c.id, name, kind: c.kind, order, budgets };
       order++;
       const same = !isNew && c.name === name && c.order === next.order && JSON.stringify(c.budgets || {}) === JSON.stringify(budgets);
-      if (!same) records.push({ ...(state.moneyCats.find((x) => x.id === c.id) || {}), ...next });
+      if (!same) records.push(onTopOf('moneyCats', c, { ...c, ...next }, ['budgets']));
     }
     for (const id of removed) {
       const c = list.find((x) => x.id === id);
-      records.push({ ...(state.moneyCats.find((x) => x.id === id) || {}), id, name: c.name, kind: c.kind, budgets: c.budgets || {}, deleted: true });
+      records.push(onTopOf('moneyCats', c, { ...c, budgets: c.budgets || {}, deleted: true }, ['budgets']));
     }
     await withUndo(async (close) => {
       if (records.length) await saveMany('moneyCats', records);

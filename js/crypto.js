@@ -94,7 +94,7 @@ export async function wrap(masterKey, wrappingKey) {
 }
 
 // Throws if the wrapping key is wrong: AES-GCM checks that nothing was altered.
-export function unwrap(wrapped, wrappingKey) {
+export async function unwrap(wrapped, wrappingKey) {
   return subtle().unwrapKey(
     'raw', fromB64(wrapped.key), wrappingKey, { name: 'AES-GCM', iv: fromB64(wrapped.iv) },
     { name: 'AES-GCM', length: 256 }, true, ['encrypt', 'decrypt'],
@@ -203,16 +203,25 @@ export const keyBoxProof = async (secret) => toB64url(await deriveBytes(fromB64(
 export const sealKeyBox = (secret, value) => sealBox(fromB64(secret), 'key-box-key', 'bearings-keys', value);
 export const openKeyBox = (secret, box) => openBox(fromB64(secret), 'key-box-key', 'bearings-keys', box);
 
+// A small secret kept next to the wrapped keys, sealed with the master key: what a new master key
+// still needs from the one before it (store.js). name: what it's for.
+const rawKey = async (masterKey) => new Uint8Array(await subtle().exportKey('raw', masterKey));
+export const sealSecret = async (masterKey, name, text) => sealBox(await rawKey(masterKey), 'kept-secrets', name, text);
+export const openSecret = async (masterKey, name, box) => openBox(await rawKey(masterKey), 'kept-secrets', name, box);
+
 // The code for taking the sync server back when no device can open Bearings any more: 120 random bits.
 export const newResetCode = () => formatRecovery(randomBytes(15));
 
 /* ---------- Record ids from content ---------- */
 
-// A key for making record ids out of what a record is (HMAC-SHA-256, from the master key).
-export async function recordIdKey(masterKey) {
-  const raw = new Uint8Array(await subtle().exportKey('raw', masterKey));
-  return subtle().importKey('raw', await deriveBytes(raw, 'record-ids'), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
-}
+// The secret for making record ids out of what a record is. It's worked out from the first master
+// key. When that key is replaced the secret stays, or every bank transaction and bill reminder
+// would get a new id and come in twice.
+export const recordIdSecret = async (masterKey) => toB64(await deriveBytes(await rawKey(masterKey), 'record-ids'));
+
+// The key made from it (HMAC-SHA-256).
+export const recordIdKey = (secret) =>
+  subtle().importKey('raw', fromB64(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
 
 // 128 bits of the keyed hash, as 22 url-safe characters.
 export async function recordId(idKey, text) {

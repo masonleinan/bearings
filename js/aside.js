@@ -1,7 +1,7 @@
 // Forms left half typed through a link (jump.js). Opening the same thing again, wherever that is, brings
 // what was typed back. Kept in memory only, and never opened by itself.
 
-import { subscribe, getStatus } from './store.js';
+import { state, subscribe, getStatus } from './store.js';
 import { dialog, closeDialog, putBack, fieldsOf, fieldKey, fieldValues, typedIn, startFrom, isDirty } from './ui.js';
 
 const waiting = new Map(); // 'task <id>' to what setAside() gave, and `at`: when the thing was last saved as the form showed it
@@ -22,6 +22,14 @@ export function leave(kind, id, form) {
 export const isBack = (kind, id, form) => { drawn = { key: keyOf(kind, id), at: form.at }; };
 export const isWaiting = (kind, id) => waiting.has(keyOf(kind, id));
 export const forget = (kind, id) => waiting.delete(keyOf(kind, id));
+export const forgetAll = () => waiting.clear();
+// The ids of the things with something typed that isn't saved. One that was deleted doesn't count, as far as
+// that can be told: while Bearings is locked it can't.
+export function unsaved() {
+  const ids = [...waiting.keys()].map((key) => key.split(' ')[1]);
+  if (getStatus() !== 'open') return ids;
+  return ids.filter((id) => [...state.life, ...state.tasks].some((r) => r.id === id && !r.deleted));
+}
 export function quietly(open) {
   quiet = true;
   try {
@@ -46,6 +54,10 @@ const FIELDS = {
   plan: [
     ['name', 'title'], ['time it\'s for', 'horizon', 'period', 'why'], ['"done looks like" text', 'done'], ['bigger plan it serves', 'parentId'],
     ['status', 'status', 'closedYear', 'closedMonth', 'closedDay'],
+  ],
+  event: [
+    ['name', 'title'], ['category', 'categoryId'], ['date', 'date'], ['time', 'start', 'end'], ['overlap choice', 'overlapOk'],
+    ['repeat', 'repeat', 'startDate', 'rEvery', 'rUnit', 'rDay', 'rMonthBy', 'rHasUntil', 'rUntil'], ['choice of days', 'scope'],
   ],
   piece: [
     ['layer', 'layer'], ['status', 'status'], ['name', 'name'], ['"what it says" text', 'meaning'], ['"why I hold it" text', 'why'], ['"how it shows up" text', 'inLife'],
@@ -135,10 +147,16 @@ const leftOut = (lost) => (lost.length ? `This no longer fits, so it's left out:
 // be saved. draw() draws it again as it is now, and what was typed goes on top, so nothing is wiped and
 // what's saved is what the form shows. Returns { words, lost }: what to add to the message, and
 // whether something typed has no place in it any more, to be looked at before it's saved.
-export function catchUp(kind, draw) {
+// drawOld: for a form with a choice in it that changes what the rest says. It draws the form as it opened but
+// with that choice made, so only what was really typed counts as that.
+export function catchUp(kind, draw, drawOld = null) {
   const d = dialog();
   const typed = typedIn();
   const top = d.scrollTop;
+  if (drawOld) {
+    drawOld();
+    typed.was = fieldValues();
+  }
   draw();
   const fresh = fieldValues();
   const { both, lost } = layOver(kind, typed, true);

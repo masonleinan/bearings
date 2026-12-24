@@ -1,7 +1,7 @@
 """Runs every check of Bearings with one command, in a hidden browser. Nothing here touches your real
 Bearings, the live site or the live sync server, and everything it makes is deleted afterwards.
 
-  python tools/check.py                 everything (about a minute)
+  python tools/check.py                 everything (about two minutes)
   python tools/check.py --only link     only the safety net checks and screens with "link" in their name
   python tools/check.py --part tests    one part: tests, standin, net or screens (can be repeated)
   python tools/check.py --was REF       compare with another version than the one that's live (origin/main)
@@ -40,6 +40,7 @@ sys.dont_write_bytecode = True
 
 from browser import Browser, Trouble  # noqa: E402
 from sync_standin import SyncStandIn  # noqa: E402
+import shell  # noqa: E402
 
 TYPES = {".js": "text/javascript", ".css": "text/css", ".html": "text/html", ".svg": "image/svg+xml", ".json": "application/json",
          ".webmanifest": "application/manifest+json", ".png": "image/png"}
@@ -161,8 +162,8 @@ def part_page(path, wait=150):
 def part_screens(ctx):
     import screens
     todo = [f for f in screens.FLOWS if ctx["only"] in f[0].lower()]
-    if not todo:
-        return True, "none with those words", [], [], None
+    if not todo:  # fine beside net, where the words may fit something; on its own it's a mistake in the words
+        return ctx["parts"] != ["screens"], "none with those words", [], [], None
     results = [None] * len(todo)
     spare = threading.Semaphore(4)
 
@@ -215,10 +216,10 @@ def main():
         parts = {
             "tests": part_page("tests.html"),
             "standin": part_page("tests.html?server"),
-            "net": part_page(f"checks/?only={only}"),
+            "net": part_page(f"checks/?only={only}", 400),
             "screens": part_screens,
         }
-        chosen = a.part or (["net", "screens"] if only else list(parts))
+        chosen = ctx["parts"] = a.part or (["net", "screens"] if only else list(parts))
         print(f"Version {version_of(ROOT)}, compared with version {version_of(was)}", flush=True)
         done = {}
 
@@ -241,6 +242,9 @@ def main():
         for t in threads:
             t.join()
         good = all(done[n][0] for n in chosen)
+        if shell.noted(ROOT) != shell.total(ROOT):
+            print("FAIL  sw.js    its number is out of date, so nobody would get this version. Run: python tools/shell.py", flush=True)
+            good = False
         whole = good and not only and not a.part and a.was == "origin/main"
         print(f"{'Everything passed' if good else 'Something failed'} in {time.time() - started:.0f} s", flush=True)
         if whole:

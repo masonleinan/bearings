@@ -4,7 +4,7 @@
 
 import {
   getStatus, deviceUnlockOn, setUp, unlockWithPassphrase, unlockWithRecovery, unlockWithDevice,
-  turnOnDeviceUnlock, resetPassphrase, readBackup, restoreBackup, wipeDevice, keyNews, keysMark, Problem,
+  turnOnDeviceUnlock, resetPassphrase, readBackup, restoreBackup, wipeDevice, keyNews, keysMark, swapped, onSwapped, behind, Problem,
 } from '../store.js';
 import { deviceName, deviceUnlockPossible, weakPassphrase } from '../crypto.js';
 import { esc, onAction, rerender, toast, saveFile, readFile, errorText, busy, setError } from '../ui.js';
@@ -24,7 +24,18 @@ let backup = null; // a backup chosen on the setup screen or the lock screen
 let devicePossible = false;
 deviceUnlockPossible().then((ok) => { devicePossible = ok; });
 
+// Another tab put another Bearings here: whatever step this one was on belonged to the old one.
+onSwapped(() => {
+  step = null;
+  backup = null;
+  recoveryCode = '';
+  useRecovery = false;
+});
+
 export const active = () => getStatus() !== 'open' || step !== null;
+
+// Nothing here is typed or half done.
+export const resting = () => step === null && [...document.querySelectorAll('.gate input:not([type="checkbox"])')].every((i) => !i.value) && !document.querySelector('.gate button:disabled'); // one is while it works, or the device asks for a face or fingerprint
 
 const mark = `<img class="gate-mark" src="icon.svg" alt="" width="56" height="56">`;
 
@@ -151,6 +162,7 @@ function linkScreen() {
 
 // Said on the lock screen when a new passphrase or recovery key came in from another device.
 function lockNews() {
+  if (swapped()) return 'Bearings was set up again or restored in another tab. Unlock it to carry on.';
   const at = keyNews()?.[useRecovery ? 'recovery' : 'pass'];
   if (!at) return '';
   return useRecovery
@@ -212,7 +224,9 @@ function waysScreen() {
 }
 
 function eraseScreen() {
-  const { on, waiting } = sync.status();
+  const s = sync.status();
+  const { on } = s;
+  const waiting = s.waiting + s.refused.length;
   return `<section class="gate">
     ${mark}
     <h1>Erase Bearings on this device?</h1>
@@ -368,6 +382,9 @@ onAction('form:gate-unlock', async (form) => {
       // It may have been changed a moment ago.
       await sync.lookForKeys({ wait: 4000 });
       if (keysMark() !== had) return unlock();
+      if (err?.plain && sync.status().keysNewer) {
+        throw new Problem(`${err.message} If you changed it on another device, this one has to be updated first: reload this page while you're online. Until then, use the old one here.`);
+      }
       if (!err?.plain || !sync.mayBeBehind()) throw err;
       throw new Problem(`${err.message} If you changed it on another device, this one hasn't heard yet: use the old one here, and it catches up once it's online.`);
     }
@@ -377,6 +394,7 @@ onAction('form:gate-unlock', async (form) => {
     return;
   }
   useRecovery = false;
+  if (behind()) step = null; // a new passphrase has to wait for the update
   rerender();
 });
 

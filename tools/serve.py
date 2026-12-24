@@ -2,7 +2,7 @@
 
 Serves the app folder on http://127.0.0.1:<port> with correct content types
 (Windows can map .js to text/plain, which breaks ES modules) and no caching,
-so every reload picks up the latest files.
+so a change shows up once the page's worker has fetched it: reload twice.
 
 It also answers /sync/ with a stand-in for the sync server (sync_standin.py), so sync
 can be tried between http://localhost:<port> and http://127.0.0.1:<port>, which the
@@ -16,6 +16,7 @@ import json
 import os
 import sys
 
+import shell
 from sync_standin import SyncStandIn
 
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 5173
@@ -41,6 +42,18 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     def end_headers(self):
         self.send_header("Cache-Control", "no-store")
         super().end_headers()
+
+    def do_GET(self):
+        if self.path.split("?")[0] != "/sw.js":
+            super().do_GET()
+            return
+        # With the number that fits the files as they are now, so a change shows up without running shell.py.
+        data = shell.SUM.sub(f"const SUM = '{shell.total(ROOT)}';", shell.read(ROOT), count=1).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/javascript")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
 
     def do_POST(self):
         if not self.path.startswith("/sync/"):

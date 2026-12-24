@@ -258,11 +258,12 @@ function affordDialog() {
 async function moveBudget(from, to, amount, month) {
   const next = nextMonthOf(month);
   const recs = [];
-  for (const [c, delta] of [[from, -amount], [to, amount]]) {
+  for (const [shown, delta] of [[from, -amount], [to, amount]]) {
+    const c = { ...shown, ...state.moneyCats.find((x) => x.id === shown.id) }; // another device may have changed it since
     const budgets = { ...(c.budgets || {}) };
     if (!(next in budgets)) budgets[next] = budgetFor(c, next);
     budgets[month] = (budgetFor(c, month) || 0) + delta;
-    recs.push({ ...(state.moneyCats.find((x) => x.id === c.id) || {}), id: c.id, name: c.name, kind: c.kind, order: c.order, budgets });
+    recs.push({ ...c, budgets });
   }
   await saveMany('moneyCats', recs);
 }

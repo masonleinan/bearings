@@ -57,6 +57,7 @@ class SyncStandIn:
         self.records = {}
         self.seq = 0
         self.reset_code = ""
+        self.ahead = 0  # how far its clock is ahead of this computer's, in ms
         self.freed = None
 
     def handle(self, route, raw):
@@ -70,7 +71,7 @@ class SyncStandIn:
         if not isinstance(body, dict):
             return 400, {"error": "bad-request"}
         with self.lock:
-            return self._route(route, body, time.time() * 1000)
+            return self._route(route, body, time.time() * 1000 + self.ahead)
 
     def _route(self, route, body, now):
         if route == "link/claim":
@@ -88,6 +89,9 @@ class SyncStandIn:
             return 200, {"iv": keys["iv"], "ct": keys["ct"], "at": keys["at"]}
         if route == "free/code":  # only here: what adding the RESET_CODE secret in Cloudflare does
             self.reset_code = str(body.get("code") or "")
+            return 200, {"ok": True}
+        if route == "clock":  # only here: for checking what runs out
+            self.ahead = int(body.get("ahead") or 0)
             return 200, {"ok": True}
         if route == "free":
             code = self.reset_code.strip()
@@ -122,24 +126,35 @@ class SyncStandIn:
             return 403, {"error": "wrong-token"}
         epoch = self.meta.get("epoch")
 
+        fmt = body.get("format")
+        if not isinstance(fmt, int) or isinstance(fmt, bool) or not 0 < fmt < 10000:
+            fmt = 1
+        newest = self.meta.get("format", 1)
+        if route in ("pull", "push") and fmt > newest:
+            newest = self.meta["format"] = fmt
+
         if route == "pull":
             since = body.get("since")
             if not isinstance(since, int) or isinstance(since, bool) or since < 0:
                 since = 0
+            if since > self.seq:  # put back to an earlier copy: every device starts over
+                epoch = self.meta["epoch"] = secrets.token_hex(12)
             rows = sorted((r for r in self.records.values() if r["seq"] > since), key=lambda r: r["seq"])[: PAGE + 1]
             more = len(rows) > PAGE
             records = rows[:PAGE]
             seq = records[-1]["seq"] if more else max(since, self.seq)
-            return 200, {"records": records, "seq": seq, "more": more, "epoch": epoch, "keys": self.meta.get("keys", {}).get("at", 0)}
+            return 200, {"records": records, "seq": seq, "more": more, "epoch": epoch, "keys": self.meta.get("keys", {}).get("at", 0), "format": newest}
 
         if route == "push":
+            if fmt < newest:
+                return 409, {"error": "old-format", "format": newest}
             items = body.get("records")
             if not isinstance(items, list) or len(items) > MAX_PUSH or not all(_valid_record(r) for r in items):
                 return 400, {"error": "bad-records"}
             for r in items:
                 self.seq += 1
                 self.records[(r["s"], r["id"])] = {"s": r["s"], "id": r["id"], "iv": r["iv"], "ct": r["ct"], "seq": self.seq}
-            return 200, {"seq": self.seq, "epoch": epoch}
+            return 200, {"seq": self.seq, "epoch": epoch, "format": newest}
 
         if route == "link":
             if not _text(body.get("proof"), 200) or not _b64(body.get("iv"), 64) or not _b64(body.get("ct"), 200_000):
@@ -169,7 +184,7 @@ class SyncStandIn:
 
     def _erase(self):
         self.records.clear()
-        for k in ("owner", "link", "epoch", "keys", "subs", "plan", "queue"):
+        for k in ("owner", "link", "epoch", "keys", "format", "subs", "plan", "queue"):
             self.meta.pop(k, None)
 
     def _notify(self, route, body, now):

@@ -1,7 +1,8 @@
 // Adding to the past by hand, and "Something changed": a thing that happened to you, and which of
 // your current plans it keeps, moves or ends. The Plans screen (tree.js) opens both.
 
-import { state, save, saveMany, uid } from '../store.js';
+import { state, save, saveMany, uid, onTopOf } from '../store.js';
+import { sameRecord } from '../merge.js';
 import { HORIZONS, LATER, activePlans, periodChoices, periodLabel, timeKey, livePlans } from '../life.js';
 import { liveMarks, liveChanges, readWhen, whenParts, markWhen, markError, cleanMark, applyChange, plansCount, hitWords, LIMITS_MARK } from '../tree.js';
 import { todayKey, MONTH_LONG } from '../dates.js';
@@ -69,6 +70,13 @@ function readFields(form, today, kind) {
   const problem = markError({ ...rec, kind });
   return problem ? { error: problem, at: rec.on ? 'endYear' : 'onYear' } : { rec };
 }
+// What the form says, on top of what was saved since it was opened. From when until when is one thing: once
+// any of it was changed here, all of it is as the form says.
+function laidOver(was, rec) {
+  const now = onTopOf('life', was, { ...was, ...rec });
+  const when = ({ on = null, end = null, going = false }) => ({ on, end, going });
+  return sameRecord(when(was), when(rec)) ? now : { ...now, ...when(rec) };
+}
 function complain(form, { error, at }) {
   const box = form.elements[at];
   if (at.startsWith('end')) form.querySelector('.when-end').open = true;
@@ -134,8 +142,7 @@ function markDialog(m, year = '', opener = null) {
     if (read.error) return complain(form, read);
     if (m) {
       await withUndo(async (close) => {
-        const now = liveMarks(state.life).find((x) => x.id === m.id) || m;
-        await save('life', { ...now, ...read.rec });
+        await save('life', laidOver(m, read.rec));
         close();
         afterSave?.(m.id, 'saved');
         return `Saved ${read.rec.title}`;
@@ -317,8 +324,8 @@ function changeDialog(c) {
     if (read.error) return complain(form, read);
     // The plans as they are now: another device may have changed one while this was open.
     const live = new Map(activePlans(state.life).map((p) => [p.id, p]));
-    const now = c ? liveChanges(state.life).find((x) => x.id === c.id) || c : { id, kind: 'change' };
-    const recs = applyChange({ ...now, ...read.rec }, plansCount(given, onPlans) ? plans.map((p) => live.get(p.id)).filter(Boolean) : [], given, Date.now(), livePlans(state.life));
+    const now = c ? laidOver(c, read.rec) : { id, kind: 'change', ...read.rec };
+    const recs = applyChange(now, plansCount(given, onPlans) ? plans.map((p) => live.get(p.id)).filter(Boolean) : [], given, Date.now(), livePlans(state.life));
     await withUndo(async (close) => {
       await saveMany('life', recs);
       close();

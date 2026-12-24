@@ -5,7 +5,7 @@
 // made by that version's own code (example.js). They're never changed: a version that can't open one
 // can't open somebody's real one either.
 
-import { check, PASS, plain, Server, World } from './kit.js';
+import { check, PASS, plain, wait, Server, World } from './kit.js';
 import { change, fill } from './sample.js';
 
 // Every file in checks/examples. Before a version goes live, its own is made (python tools/check.py
@@ -14,6 +14,7 @@ import { change, fill } from './sample.js';
 const EXAMPLES = [
   { version: 37, shortCodes: true },
   { version: 38 },
+  { version: 39 },
 ];
 
 const NOW = '../'; // the version being checked
@@ -97,7 +98,11 @@ function changed(w, had, given, setting, now) {
   }
   const { updatedAt, at } = now.settings.settings;
   const before = had.settings.settings;
-  want.settings.settings = { ...before, ...setting, updatedAt, at: { ...before.at, ...Object.fromEntries(Object.keys(setting).map((k) => [k, at[k]])) } };
+  // Settings from before each had a time of its own are given one with the first change, no later than
+  // the record they were in.
+  const dated = Object.keys(at).filter((k) => !(k in setting) && !(k in (before.at || {})));
+  w.ok('no other setting counts as changed now', dated.every((k) => at[k] <= (before.updatedAt || 0)));
+  want.settings.settings = { ...before, ...setting, updatedAt, at: { ...before.at, ...Object.fromEntries([...dated, ...Object.keys(setting)].map((k) => [k, at[k]])) } };
   w.ok('the setting counts as changed later', Object.keys(setting).every((k) => at[k] > (before.at?.[k] || 0)));
   return want;
 }
@@ -156,6 +161,51 @@ check('the version that is live has an example, and every example is checked', a
     const ex = await example(v);
     w.eq(`v${v}.json is of version ${v}`, ex.version, v);
     w.ok(`v${v}.json has something of every kind`, Object.values(ex.early.holds).every((s) => Object.keys(s).length), Object.entries(ex.early.holds).map(([s, r]) => `${s} ${Object.keys(r).length}`).join(', '));
+  }
+});
+
+// Every name a record's parts are kept under. An id or a date as a name isn't one of them.
+const fieldsOf = (v, out = new Set()) => {
+  if (Array.isArray(v)) v.forEach((x) => fieldsOf(x, out));
+  else if (v && typeof v === 'object') {
+    for (const [k, x] of Object.entries(v)) {
+      if (/^[a-z][a-zA-Z]*$/.test(k)) out.add(k);
+      fieldsOf(x, out);
+    }
+  }
+  return out;
+};
+
+let code = null;
+const appCode = () => {
+  code ||= (async () => {
+    const files = /const SHELL = \[(.*?)\];/s.exec(await read(`${NOW}sw.js`))[1].match(/js\/[\w/]+\.js/g);
+    return (await Promise.all(files.map((f) => read(`${NOW}${f}`)))).join('\n').replace(/^\s*\/\/.*$/gm, '');
+  })();
+  return code;
+};
+
+// Records opening isn't enough: under another name here, what's in them would still seem to be gone.
+each('everything in its records still goes by the same name here', async (w, ex) => {
+  const known = new Set((await appCode()).match(/[a-zA-Z]+/g));
+  for (const [s, recs] of Object.entries(ex.later.holds)) {
+    const fields = [...fieldsOf(Object.values(recs))];
+    w.ok(`${s}: there is something to look for`, fields.length > 3, fields.join(', '));
+    w.eq(s, fields.filter((f) => f !== 'changedBy' && !known.has(f)), []); // that one is the example's own
+  }
+});
+
+check('Lock now reaches a tab that still has the live version open, and the other way round', async (w) => {
+  const a = await w.ready('a');
+  a.app = WAS;
+  const old = await a.tab('the live version');
+  a.app = NOW;
+  for (const [from, to] of [[a, old], [old, a]]) {
+    for (const d of [a, old]) if (d.status !== 'open') await d.unlock();
+    // What app.js does when it hears it.
+    const heard = new Promise((resolve) => { to.store.onLockElsewhere(() => { to.store.lock(); resolve('heard'); }); });
+    from.store.lockEverywhere();
+    w.eq(`from ${from.label || 'this version'}`, [await Promise.race([heard, wait(5000).then(() => 'nothing')]), to.status], ['heard', 'locked']);
   }
 });
 
@@ -408,6 +458,273 @@ check('a device on this version and one on the live version share everything, se
 check('a device on the live version and one on this version share everything, set up on the live one', (w) => together(w, { one: WAS, two: NOW, server: NOW }));
 check("this version works with the live version's sync server", (w) => together(w, { one: NOW, two: NOW, server: WAS }));
 check("the live version works with this version's sync server", (w) => together(w, { one: WAS, two: WAS, server: NOW }));
+
+check('settings give the same answer on this version and the live one, whichever syncs first', async (w) => {
+  for (const [name, order, want] of [
+    // The live version counts a setting nobody touched as changed along with any other. When it's the
+    // first to see both, that can't be mended here; all devices still end up the same.
+    ['this one first', ['now', 'was'], null],
+    ['the live one first', ['was', 'now'], [300, 5]],
+  ]) {
+    w.server = await Server.start({ from: WAS });
+    const now = await w.ready(`${name}, now`, { sync: true });
+    const was = await w.linked(now, `${name}, was`, { app: WAS });
+    await now.syncs();
+    // As a Bearings set up on the live version has them: no times at all.
+    for (const d of [now, was]) {
+      d.net.down = true;
+    }
+    await now.store.saveSettings({ checkIn: 300 });
+    was.clock.off = 60000;
+    await was.store.saveSettings({ lockAfter: 5 });
+    now.net.down = false;
+    was.net.down = false;
+    const both = { now, was };
+    for (let i = 0; i < 3; i++) for (const d of order) await both[d].syncs();
+    const got = [now, was].map((d) => [d.state.settings.checkIn, d.state.settings.lockAfter]);
+    w.eq(`${name}: the same on both`, got[0], got[1]);
+    if (want) w.eq(`${name}: both changes stay`, got[0], want);
+    w.eq(`${name}: nothing keeps going round`, [syncing(now.sync.status()), syncing(was.sync.status())], [working, working]);
+  }
+});
+
+check('settings on two devices set up on the live version and then updated: only what was changed counts', async (w) => {
+  const old = await w.ready('old', { app: WAS, sync: true });
+  const other = await w.linked(old, 'other', { app: WAS });
+  await old.syncs();
+  const disks = [await old.disk(), await other.disk()];
+  const open = async (name, disk) => {
+    const d = await w.device(name, { disk });
+    await d.store.unlockWithRecovery(old.recovery);
+    d.net.down = true;
+    return d;
+  };
+  const [a, b] = [await open('a', disks[0]), await open('b', disks[1])];
+  await a.store.saveSettings({ checkIn: 300 });
+  b.clock.off = 60000;
+  await b.store.saveSettings({ lockAfter: 5 });
+  a.net.down = false;
+  b.net.down = false;
+  for (const d of [a, b, a, b]) await d.syncs();
+  w.eq('both changes stay, on both', [a, b].map((d) => [d.state.settings.checkIn, d.state.settings.lockAfter]), [[300, 5], [300, 5]]);
+});
+
+/* ---------- What the live version left unsent ---------- */
+
+const titled = (d) => Object.fromEntries(d.state.tasks.map((t) => [t.id, t.title]));
+const sentIds = (server) => server.asked('push').flatMap((r) => r.body.records.map((x) => x.id)).sort();
+
+// The live version writes a record first, and after it the note that it has to be sent. Here it ends in between.
+const endsBeforeNoting = (d, task) => new Promise((resolve) => {
+  const { IDBObjectStore } = d.frame.contentWindow;
+  const { put } = IDBObjectStore.prototype;
+  IDBObjectStore.prototype.put = function ended(v) {
+    if (this.name === 'sync') {
+      d.close();
+      resolve();
+      return undefined;
+    }
+    return put.call(this, v);
+  };
+  d.store.save('tasks', task);
+});
+
+check('what the live version saved and never noted goes out after the update', async (w) => {
+  w.server = await Server.start({ from: WAS });
+  const a = await w.ready('a', { app: WAS, sync: true });
+  const b = await w.linked(a, 'b', { app: WAS });
+  await b.syncs();
+  await endsBeforeNoting(a, { id: 't1', title: 'Saved at the last moment' });
+  for (const d of [a, b]) {
+    d.app = NOW;
+    await d.reopen();
+    await d.store.unlockWithRecovery(a.recovery);
+  }
+  w.eq('it is on the first device', titled(a), { t1: 'Saved at the last moment' });
+  for (const d of [a, b, a, b]) await d.syncs();
+  w.eq('and on the other one', titled(b), { t1: 'Saved at the last moment' });
+  w.eq('nothing is waiting', [syncing(a.sync.status()), syncing(b.sync.status())], [working, working]);
+});
+
+check('comparing everything once after the update sends only what the server lacks, also when it is cut off, and undoes nothing', async (w) => {
+  const MANY = 1300;
+  const a = await w.ready('a', { sync: true });
+  const b = await w.linked(a, 'b');
+  await a.store.saveMany('transactions', Array.from({ length: MANY }, (_, i) => ({ id: `x${i}`, amount: -i, payee: `Shop ${i % 40}` })));
+  await a.store.saveMany('tasks', ['deleted on b', 'changed on b', 'changed on a', 'deleted on a'].map((id) => ({ id, title: 'As it was' })));
+  for (const d of [a, b]) await d.syncs();
+  const change = (d, id, what) => d.store.save('tasks', { ...d.state.tasks.find((t) => t.id === id), ...what });
+  a.net.down = true;
+  await change(a, 'deleted on b', { title: 'The earlier change' });
+  await change(a, 'changed on a', { title: 'New on a' });
+  await change(a, 'deleted on a', { deleted: true });
+  await a.store.save('tasks', { id: 'made on a', title: 'Only on a' });
+  b.clock.off = 60000;
+  await change(b, 'deleted on b', { deleted: true });
+  await change(b, 'changed on b', { title: 'New on b' });
+  await b.syncs();
+  await a.store.flushWrites();
+  a.close();
+  // As the live version could have left it: none of those changes is on the list.
+  await a.tamper((rows) => {
+    const row = rows.sync.find((r) => r.id === 'state');
+    row.dirty = {};
+    for (const k of ['noted', 'mark', 'turn', 'format', 'told']) delete row[k];
+    rows.sync = [row];
+  });
+  w.server.log.length = 0;
+  let asked = 0;
+  let cuts = 0;
+  a.server = { handle: (route, text) => {
+    // Every third request is lost, before or after the server had it.
+    asked += 1;
+    if (asked % 3 || cuts > 5) return w.server.handle(route, text);
+    cuts += 1;
+    const lost = () => { throw new TypeError('Failed to fetch'); };
+    return cuts % 2 ? lost() : w.server.handle(route, text).then(lost);
+  } };
+  a.net.down = false;
+  await a.open();
+  await a.store.unlockWithRecovery(a.recovery);
+  let most = 0;
+  for (let i = 0; i < 12; i++) {
+    await a.sync.syncNow();
+    most = Math.max(most, a.sync.status().waiting);
+    if (i === 3) {
+      await a.reopen();
+      await a.store.unlockWithRecovery(a.recovery);
+    }
+  }
+  a.server = w.server;
+  await a.syncs();
+  await b.syncs();
+  w.ok('it was cut off a few times', cuts > 2, cuts);
+  w.eq('only what the server lacked was sent', [...new Set(sentIds(w.server))], ['changed on a', 'deleted on a', 'made on a']);
+  w.ok('and Settings never spoke of more than that', most <= 3, most);
+  w.eq('the same on both', a.all(), b.all());
+  const now = Object.fromEntries(b.state.tasks.map((t) => [t.id, t.deleted ? 'deleted' : t.title]));
+  w.eq('the later change of each', now, { 'deleted on b': 'deleted', 'changed on b': 'New on b', 'changed on a': 'New on a', 'deleted on a': 'deleted', 'made on a': 'Only on a' });
+  // And it's done only once.
+  w.server.log.length = 0;
+  await a.reopen();
+  await a.store.unlockWithRecovery(a.recovery);
+  await a.syncs();
+  w.eq('it is not done again', [w.server.asked('push').length, w.server.asked('pull').filter((r) => !r.body.since).length], [0, 0]);
+});
+
+// Two tabs of one device, one still on the live version. old: opened before or after this one has run.
+async function besideTheLiveOne(w, first) {
+  w.server = await Server.start({ from: WAS });
+  const a = await w.ready(`a, ${first}`, { app: WAS, sync: true });
+  const b = await w.linked(a, `b, ${first}`);
+  await a.syncs();
+  const letIn = (d) => d.store.unlockWithRecovery(a.recovery);
+  let old = a;
+  let tab;
+  if (first === 'opened after') {
+    a.app = NOW;
+    await a.reopen();
+    await letIn(a);
+    await a.syncs();
+    tab = a;
+    a.app = WAS;
+    old = await a.tab('the live version');
+    a.app = NOW;
+    await letIn(old);
+    await old.syncs();
+  } else {
+    a.app = NOW;
+    tab = await a.tab('this version');
+    await letIn(tab);
+    await tab.syncs();
+  }
+  return { b, old, tab, letIn };
+}
+
+for (const first of ['opened before', 'opened after']) {
+  check(`a tab with the live version, ${first} this one, does not make it forget what has to be sent`, async (w) => {
+    const { b, old, tab, letIn } = await besideTheLiveOne(w, first);
+    await tab.store.save('tasks', { id: 't1', title: 'From the new tab' });
+    await old.store.save('tasks', { id: 't2', title: 'From the old tab' });
+    await old.syncs();
+    await tab.syncs();
+    await b.syncs();
+    w.eq('both reach the other device', titled(b), { t1: 'From the new tab', t2: 'From the old tab' });
+    w.eq('and the new tab has what the old one saved', titled(tab), { t1: 'From the new tab', t2: 'From the old tab' });
+
+    // The old tab hears of the first task only now, from the server, and puts that copy over a later change.
+    tab.net.down = true;
+    await tab.store.save('tasks', { ...tab.state.tasks.find((t) => t.id === 't1'), title: 'Changed offline' });
+    await old.store.save('tasks', { id: 't3', title: 'From the old tab again' });
+    await old.syncs();
+    tab.net.down = false;
+    await tab.syncs();
+    await b.syncs();
+    w.eq('the later change stays', [titled(b).t1, titled(tab).t1], ['Changed offline', 'Changed offline']);
+
+    // Closed and started again before it could send anything.
+    tab.net.down = true;
+    await tab.store.save('tasks', { id: 't4', title: 'Made offline' });
+    await tab.store.flushWrites();
+    await old.store.save('tasks', { id: 't5', title: 'And again' });
+    await old.syncs();
+    await tab.reopen();
+    await letIn(tab);
+    tab.net.down = false;
+    await tab.syncs();
+    await b.syncs();
+    w.eq('all of it, after starting again', titled(b), { t1: 'Changed offline', t2: 'From the old tab', t3: 'From the old tab again', t4: 'Made offline', t5: 'And again' });
+    w.eq('nothing is waiting', syncing(tab.sync.status()), working);
+
+    // It compares everything again once a day at most while the old tab goes on.
+    w.server.log.length = 0;
+    for (let i = 0; i < 3; i++) {
+      await old.syncs();
+      await tab.syncs();
+    }
+    w.eq('and everything is not fetched each time', w.server.asked('pull').filter((r) => !r.body.since).length, 0);
+  });
+}
+
+for (const first of ['opened before', 'opened after']) {
+  check(`a setting changed beside a tab with the live version, ${first} this one, is not put back by it`, async (w) => {
+    const { b, old, tab } = await besideTheLiveOne(w, first);
+    const [checkIn, lockAfter, lastBackupAt] = [300, 5, 1700000000000];
+    const has = (d) => Object.fromEntries(['checkIn', 'lockAfter', 'lastBackupAt'].map((k) => [k, d.state.settings[k]]));
+    // The live version saves all of them as it remembers them.
+    await tab.store.saveSettings({ checkIn });
+    await old.store.saveSettings({ lockAfter });
+    for (const d of [tab, old, tab, b]) await d.syncs();
+    w.eq('both changes stay, here and on the other device', [has(tab), has(b)], [has(tab), has(tab)].map((x) => ({ ...x, checkIn, lockAfter })));
+    // With no connection, and as soon as this tab is looked at again.
+    tab.net.down = true;
+    await tab.store.saveSettings({ checkIn: checkIn + 15 });
+    await old.store.saveSettings({ lastBackupAt });
+    await tab.store.catchUp();
+    w.eq('all three, before anything is sent', has(tab), { checkIn: checkIn + 15, lockAfter, lastBackupAt });
+    const saved = await tab.db.get('settings', 'settings');
+    await tab.store.catchUp();
+    w.eq('and it saves them again only once', (await tab.db.get('settings', 'settings')).iv, saved.iv);
+    tab.net.down = false;
+    for (const d of [tab, old, tab, b, tab]) await d.syncs();
+    w.eq('and on the other device', [has(b), has(tab)], [1, 2].map(() => ({ checkIn: checkIn + 15, lockAfter, lastBackupAt })));
+    w.eq('nothing is waiting', syncing(tab.sync.status()), working);
+  });
+}
+
+check('what a tab with the live version saved as it was closed reaches the other devices within a day', async (w) => {
+  const { b, old, tab } = await besideTheLiveOne(w, 'opened before');
+  await old.syncs(); // as it does every half minute
+  await tab.syncs();
+  await old.db.get('sync', 'state');
+  await endsBeforeNoting(old, { id: 't1', title: 'Saved at the last moment' });
+  await tab.store.catchUp();
+  w.eq('it is on this device', titled(tab), { t1: 'Saved at the last moment' });
+  tab.clock.off = 25 * 3600000;
+  await tab.syncs();
+  await b.syncs();
+  w.eq('and on the other one a day later', titled(b), { t1: 'Saved at the last moment' });
+});
 
 check('a backup made on this version opens on the live one, and the other way round', async (w) => {
   for (const [name, from, to] of [['this to live', NOW, WAS], ['live to this', WAS, NOW]]) {

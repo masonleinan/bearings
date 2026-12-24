@@ -27,6 +27,8 @@
     window.BroadcastChannel = class extends real.Channel {
       constructor(n) { super(name(n)); }
     };
+    const { locks } = navigator;
+    Object.defineProperty(navigator, 'locks', { value: { request: (n, ...a) => locks.request(name(n), ...a) } });
     window.Date = class extends real.Date {
       constructor(...a) {
         if (a.length) super(...a);
@@ -76,6 +78,7 @@
     navigator.sendBeacon = (url) => { o.stray(String(url)); return false; };
 
     const load = (f) => import(new URL(`${o.app}js/${f}.js`, location.href).href);
+    window.part = load; // another part of the app, for a check that needs it
     const [db, cx, store, sync, keys] = await Promise.all(['db', 'crypto', 'store', 'sync', 'keys'].map(load));
     await store.init();
     if (o.sync !== false) await sync.init();

@@ -1,7 +1,7 @@
 // Money's bills, planned expenses and savings goals, and the reminder tasks for bills and
 // planned expenses that come up on Today a few days before they're due.
 
-import { state, save, saveMany, live, stableId, getStatus, recordingNow, damagedKeys } from '../store.js';
+import { state, save, saveMany, live, stableId, getStatus, recordingNow, damagedKeys, behind, onTopOf } from '../store.js';
 import {
   LEAD_DAYS, billKey, billCycle, findBills, plannedFor, plannedMonthly, plannedMonths, goalShares, goalSaved,
   goalMonthly, reminders, monthIndex, monthKey, paidByReminder, monthStartBalance, reminderChanges, billFromAfterEdit,
@@ -63,7 +63,7 @@ export function keepUp() {
   if (timer) return;
   timer = setTimeout(async () => {
     timer = null;
-    if (getStatus() !== 'open') return;
+    if (getStatus() !== 'open' || behind()) return;
     if (damagedKeys().length) return; // a bill that can't be opened isn't a deleted one
     if (running || recordingNow()) {
       keepUp();
@@ -230,14 +230,14 @@ function billDialog(b) {
       key: billKey(f.key.value),
     };
     await withUndo(async (close) => {
-      await save('moneyPlans', record);
+      await save('moneyPlans', onTopOf('moneyPlans', b, record));
       close();
       return b ? 'Bill saved' : `Added ${name}`;
     });
   });
   wireDelete(d.querySelector('[data-role="delete"]'), async () => {
     await withUndo(async (close) => {
-      await save('moneyPlans', { ...b, deleted: true });
+      await save('moneyPlans', onTopOf('moneyPlans', b, { ...b, deleted: true }));
       close();
       return `Deleted ${b.name}`;
     });
@@ -450,7 +450,7 @@ function plannedDialog(p) {
     if (cents == null || cents === 0) return showError(form, 'Type the amount, like 120.');
     if (!f.date.value) return showError(form, 'Pick the date it\'s due.');
     await withUndo(async (close) => {
-      const saved = await save('moneyPlans', { ...(p || { kind: 'planned', doneAt: null }), name, amount: Math.abs(cents), date: f.date.value, from });
+      const saved = await save('moneyPlans', onTopOf('moneyPlans', p, { ...(p || { kind: 'planned', doneAt: null }), name, amount: Math.abs(cents), date: f.date.value, from }));
       if (p && f.paid.checked !== paid) await setPlannedPaid(saved, f.paid.checked);
       close();
       return p ? 'Saved' : `Planned ${name}`;
@@ -458,7 +458,7 @@ function plannedDialog(p) {
   });
   wireDelete(d.querySelector('[data-role="delete"]'), async () => {
     await withUndo(async (close) => {
-      await save('moneyPlans', { ...p, deleted: true });
+      await save('moneyPlans', onTopOf('moneyPlans', p, { ...p, deleted: true }));
       close();
       return `Deleted ${p.name}`;
     });
@@ -545,16 +545,16 @@ function goalDialog(g) {
     const sh = form.querySelector('[data-show="share"]').hidden ? { share: g?.share ?? null } : readShare();
     if (sh.error) return showError(form, sh.error);
     await withUndo(async (close) => {
-      await save('moneyPlans', {
+      await save('moneyPlans', onTopOf('moneyPlans', g, {
         ...(g || { kind: 'goal' }), name, target: Math.abs(cents), accountId: f.account.value, share: sh.share, by: f.by.value || null,
-      });
+      }));
       close();
       return g ? 'Goal saved' : `Added ${name}`;
     });
   });
   wireDelete(d.querySelector('[data-role="delete"]'), async () => {
     await withUndo(async (close) => {
-      await save('moneyPlans', { ...g, deleted: true });
+      await save('moneyPlans', onTopOf('moneyPlans', g, { ...g, deleted: true }));
       close();
       return `Deleted ${g.name}`;
     });

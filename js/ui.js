@@ -280,6 +280,8 @@ export function parkDialog() {
   parked = setAside();
   return true;
 }
+export const dropParked = () => { parked = null; };
+export const isParked = () => !!parked;
 export function unparkDialog() {
   if (!parked) return false;
   putBack({ ...parked, scroll: 0 });

@@ -214,15 +214,18 @@ class Browser:
         port = lines[0]
         self.url = json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/json/version", timeout=10))["webSocketDebuggerUrl"]
 
-    def device(self):
-        return Device(self)
+    def device(self, beside=None):
+        return Device(self, beside)
 
     def close(self):
         if os.name == "nt":
             subprocess.run(["taskkill", "/PID", str(self.p.pid), "/T", "/F"], capture_output=True)
         else:
             self.p.kill()
-        self.p.wait(10)
+        try:
+            self.p.wait(10)
+        except subprocess.TimeoutExpired:
+            pass  # slow to end: the results still count
         for _ in range(20):
             shutil.rmtree(self.dir, ignore_errors=True)
             if not os.path.exists(self.dir):
@@ -233,9 +236,10 @@ class Browser:
 
 class Device:
     """One device with one page open. Its connection to the browser is its own, so devices can be
-    driven from different threads."""
+    driven from different threads. beside: another device whose storage this one shares, so it's a second
+    window of that one."""
 
-    def __init__(self, browser):
+    def __init__(self, browser, beside=None):
         self.ws = Socket(browser.url)
         self.n = 0
         self.lock = threading.Lock()
@@ -243,7 +247,7 @@ class Device:
         self.session = None
         self.target = None
         self.downloads = tempfile.mkdtemp(prefix="down-", dir=browser.dir)
-        self.context = self._ask("Target.createBrowserContext", {"disposeOnDetach": True})["browserContextId"]
+        self.context = beside.context if beside else self._ask("Target.createBrowserContext", {"disposeOnDetach": True})["browserContextId"]
         self._ask("Browser.setDownloadBehavior", {"behavior": "allow", "downloadPath": self.downloads, "browserContextId": self.context})
 
     def _ask(self, method, params=None, session=None, wait=60):
@@ -348,9 +352,15 @@ class Device:
 
     def file(self, selector, path):
         """Chooses a file in a file box."""
-        root = self.ask("DOM.getDocument")["root"]["nodeId"]
-        node = self.ask("DOM.querySelector", {"nodeId": root, "selector": selector})["nodeId"]
-        self.ask("DOM.setFileInputFiles", {"files": [os.path.abspath(path)], "nodeId": node})
+        for last in (False, False, True):
+            root = self.ask("DOM.getDocument")["root"]["nodeId"]
+            node = self.ask("DOM.querySelector", {"nodeId": root, "selector": selector})["nodeId"]
+            try:
+                self.ask("DOM.setFileInputFiles", {"files": [os.path.abspath(path)], "nodeId": node})
+                return
+            except Trouble as err:  # the screen was drawn again between finding the box and filling it
+                if last or "Could not find node" not in str(err):
+                    raise
 
     def downloaded(self, wait=15):
         """The path of the newest finished download, waiting for one."""
@@ -374,4 +384,11 @@ class Device:
             f.write(base64.b64decode(self.ask("Page.captureScreenshot")["data"]))
 
     def close(self):
+        # The page first, as when a person closes a window. Throwing its private storage away under an open
+        # page whose worker has just started brings the whole browser down (Edge, December 2026).
+        try:
+            self.shut()
+            time.sleep(1)
+        except (Trouble, OSError):
+            pass  # the browser is gone already
         self.ws.close()

@@ -11,7 +11,7 @@
 // This device's part (its id, whether it's subscribed, and a copy of that key for the service
 // worker, which can't open the encrypted store) is kept in a small database of its own.
 
-import { state, saveSettings, getStatus, subscribe as onStore, Problem, stableId } from './store.js';
+import { state, saveSettings, getStatus, behind, subscribe as onStore, Problem, stableId } from './store.js';
 import * as sync from './sync.js';
 import { toB64, fromB64, randomBytes } from './crypto.js';
 import { addDays, todayKey, fromKey } from './dates.js';
@@ -266,7 +266,7 @@ async function hiddenId(id) {
 // Keeps the service worker's copy of the key current, and sends the reminder list when it changed.
 // leaving: the app is going to the background, so the send is asked to finish even if it's paused.
 async function upkeep(leaving = false) {
-  if (getStatus() !== 'open' || !state.settings.notifyOn || !state.settings.notifyKey) return;
+  if (getStatus() !== 'open' || behind() || !state.settings.notifyOn || !state.settings.notifyKey) return;
   if ((await getLocal('key')) !== state.settings.notifyKey) await setLocal('key', state.settings.notifyKey);
   if (!sync.status().on) return;
   const list = reminderList(state, Date.now());

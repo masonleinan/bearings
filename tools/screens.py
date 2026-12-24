@@ -15,6 +15,9 @@ import os
 import re
 import shutil
 import tempfile
+import time
+
+import shell as files
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 EXAMPLES = os.path.join(os.path.dirname(HERE), "checks", "examples")
@@ -42,7 +45,7 @@ def gap(name, step):
 
 
 # The app's own store, as the page has it open, for looking at exactly what's in it.
-STORE = "(await import(new URL('js/store.js', location.origin).href))"
+STORE = "(await import(new URL('js/store.js', document.baseURI).href))"
 
 # Makes the look for changes that happens every 30 seconds happen every second.
 HURRY = "{ const real = window.setInterval; window.setInterval = (fn, ms, ...a) => real(fn, ms === 30000 ? 1000 : ms, ...a); }"
@@ -162,6 +165,17 @@ class Tools:
                 d.reload()
         return d
 
+    def window(self, d, url):
+        """A second window of this device."""
+        d2 = self.browser.device(beside=d)
+        self.devices.insert(0, d2)  # closed before the device it belongs to
+        d2.open(url)
+        d.ask("Page.bringToFront")  # typing goes to the window in front
+        return d2
+
+    def look_for_update(self, d):
+        d.js("await (await navigator.serviceWorker.getRegistration()).update(); 0")
+
     def hurry(self, d):
         """From the next page load on, it looks for changes every second instead of every 30."""
         d.ask("Page.addScriptToEvaluateOnNewDocument", {"source": HURRY})
@@ -175,8 +189,9 @@ class Tools:
         d.ask("WebAuthn.removeVirtualAuthenticator", {"authenticatorId": d.finger})
         d.finger = d.passkeys()
 
-    def next_version(self):
-        """A copy of this version made to look like the one after it: a number higher, and a mark in every file of code."""
+    def next_version(self, by=1):
+        """A copy of this version made to look like the one after it: a number higher, and a mark in every file of code.
+        by=2 makes the one after that."""
         into = os.path.join(tempfile.mkdtemp(prefix="bearings-next-"), "app")
         self.folders.append(os.path.dirname(into))
         shutil.copytree(self.root, into, ignore=shutil.ignore_patterns(".git*", "checks", "tools", "__pycache__"))
@@ -184,12 +199,13 @@ class Tools:
             for n in names:
                 if n.endswith((".js", ".html")):
                     with open(os.path.join(folder, n), "ab") as f:
-                        f.write(b"\n<!-- next version -->\n" if n.endswith(".html") else b"\n// next version\n")
+                        f.write((b"\n<!-- next version -->\n" if n.endswith(".html") else b"\n// next version\n") * by)
         path = os.path.join(into, "sw.js")
         with open(path, encoding="utf-8") as f:
             text = f.read()
         with open(path, "w", encoding="utf-8") as f:
-            f.write(re.sub(r"bearings-v(\d+)", lambda m: f"bearings-v{int(m.group(1)) + 1}", text))
+            f.write(re.sub(r"bearings-v(\d+)", lambda m: f"bearings-v{int(m.group(1)) + by}", text))
+        files.stamp(into)
         return into
 
     def rig(self, s):
@@ -229,6 +245,22 @@ class Tools:
           out;
         }""")
 
+    def says(self, name, d, words, not_words=None):
+        """The open screen has these words, and not the others."""
+        text = re.sub(r"\s+", " ", d.text())
+        self.eq(name, words if words in text else text[:500], words)
+        if not_words:
+            self.ok(f"{name}, and not “{not_words}”", not_words not in text)
+
+    def hidden(self, name, d):
+        """No passphrase can be read over someone's shoulder."""
+        d.until("document.querySelector('input[autocomplete$=\"-password\"]')", "the box for a passphrase")
+        self.eq(f"{name}: a passphrase is hidden as it's typed", d.js("[...document.querySelectorAll('input[autocomplete$=\"-password\"]')].map((i) => i.type).filter((x, i, all) => all.indexOf(x) === i)"), ["password"])
+
+    def shift(self, d, minutes):
+        """The page's clock jumps ahead."""
+        d.js("{ const real = Date.now.bind(Date); Date.now = () => real() + %d * 60000; }" % minutes)
+
     def titles(self, d, store="tasks"):
         return sorted(r["title"] for r in self.records(d)[store].values() if not r.get("deleted"))
 
@@ -259,9 +291,13 @@ class Tools:
         self.ok("the page's code could be read", len(out) > 40)
         return out
 
-    def offline_ready(self, d, root):
+    def offline_ready(self, d, root, wait=20):
         """Waits until that version's offline copy is the only one and is in use."""
-        d.until(f"navigator.serviceWorker.controller && (await caches.keys()).join() === '{cache_name(root)}'", f"the offline copy {cache_name(root)}")
+        d.until(f"navigator.serviceWorker.controller && (await caches.keys()).join() === '{cache_name(root)}'", f"the offline copy {cache_name(root)}", wait)
+
+    def kept_whole(self, d, root):
+        """Waits until all of that version is in its offline copy, whether it's in use yet or not."""
+        d.until(f"!!(await caches.match('./', {{ cacheName: '{cache_name(root)}' }}))", f"all of the offline copy {cache_name(root)}")
 
     def locked(self, d):
         return d.js("document.body.classList.contains('gated') && document.getElementById('gate-pass') !== null || document.getElementById('gate-code') !== null")
@@ -304,7 +340,7 @@ class Tools:
     def settle(self, d):
         """Waits until what's being saved and synced is done, whether it worked or not."""
         d.js(f"await {STORE}.flushWrites()")
-        d.js("await (await import(new URL('js/sync.js', location.origin).href)).syncNow()")
+        d.js("await (await import(new URL('js/sync.js', document.baseURI).href)).syncNow()")
 
     def lock(self, d):
         self.settle(d)
@@ -431,7 +467,9 @@ class Tools:
 
 def cache_name(root):
     with open(os.path.join(root, "sw.js"), encoding="utf-8") as f:
-        return re.search(r"const CACHE = '([^']+)'", f.read()).group(1)
+        name = re.search(r"const CACHE = '([^']+)'", f.read()).group(1)
+    number = files.noted(root)  # version 38 and older have none
+    return f"{name}-{number[:8]}" if number else name
 
 
 def shell(root):
@@ -451,12 +489,13 @@ def whole_copy(root):
 
 
 def readable(text, words):
-    """Which of these words can be read in text."""
-    return [w for w in words if w.lower() in text.lower()]
+    """Which of these words can be read in text. A single word has to match exactly: sealed text is a
+    long run of random letters, and a short word in any case turns up in it by accident."""
+    return [w for w in words if (w.lower() in text.lower() if " " in w else w in text)]
 
 
 # Everything a person typed in these walks, none of which may be readable outside the open app.
-TYPED = ["Water the plants", "Choir", "Jam jar", "kite", "Practice piece", "Principle piece", "Sample Person", "Errands", PASS]
+TYPED = ["Water the plants", "Choir", "Jam jar", "kite shop", "Bigger kite", "Practice piece", "Principle piece", "Sample Person", "Errands", PASS]
 
 
 # ---------- Setting up, locking and getting back in ----------
@@ -464,6 +503,8 @@ TYPED = ["Water the plants", "Choir", "Jam jar", "kite", "Practice piece", "Prin
 @flow("set up: a poor passphrase is turned away in words, a good one opens it")
 def setting_up(t):
     d = t.device(t.server())
+    d.js("navigator.storage.persist = () => { window.asked = true; return Promise.resolve(true); }; 0")
+    t.hidden("set-up", d)
     for name, a, b, words in [
         ("too short", "kite jam", "kite jam", "Use at least 12 characters."),
         ("easy to guess", "password password", "password password", "That's easy to guess: it's built from a very common passphrase."),
@@ -479,8 +520,11 @@ def setting_up(t):
     key = t.shown_key(d)
     t.ok("it shows a recovery key", re.fullmatch(r"([0-9A-HJKMNP-TV-Z]{4}-){7}[0-9A-HJKMNP-TV-Z]{4}", key))
     t.ok("it can't be passed over before it's saved", d.js("document.getElementById('gate-continue').disabled"))
+    t.ok("nothing is said about a file yet", not d.js("document.getElementById('key-care').offsetHeight"))
     d.click("Save as a file")
     path = d.downloaded()
+    d.until("document.getElementById('key-care').offsetHeight", "what to do with the file")
+    t.says("it says what to do with the file", d, "The file bearings-recovery-key.txt opens Bearings for anyone who finds it. Move it off this device")
     with open(path, encoding="utf-8") as f:
         text = f.read()
     t.eq("the file is named for what it is", os.path.basename(path), "bearings-recovery-key.txt")
@@ -490,10 +534,31 @@ def setting_up(t):
     t.past_offer(d)
     t.eq("it starts with its categories", [c["name"] for c in sorted(t.records(d)["categories"].values(), key=lambda c: c["createdAt"])],
          ["Work", "Errands", "Home", "Bills", "Health", "Social"])
+    t.ok("the browser is asked not to clear it when space runs low", d.js("window.asked"))
+    t.go(d, "settings")
+    t.says("warnings about overlaps are on until they're turned off", d, "Overlap warnings On.")
     t.lock(d)
     t.to_recovery(d, key.replace("-", " ").lower())
     d.until("document.querySelector('[data-action=\"gate-reset-skip\"]')", "the saved key to open it")
     t.ok("the saved key opens it, typed loosely", True)
+    t.hidden("a new passphrase", d)
+
+
+@flow("something wrong with one screen, or with the browser's storage, is said in words and keeps nobody out of the rest")
+def broken(t):
+    d = t.device(t.server())
+    t.set_up(d)
+    # As when a record is in a shape this version can't show.
+    d.js(f"{STORE}.state.life.push({{ id: 'made-up', get kind() {{ throw new Error('made up for this check'); }} }}); 0")
+    t.go(d, "records")
+    t.says("the screen says so", d, "Something saved in Bearings can't be shown, so this screen didn't open. Nothing was deleted.")
+    t.go(d, "settings")
+    t.says("Settings still opens, with its backup", d, "Download a backup")
+    d.errors = [e for e in d.errors if "made up for this check" not in str(e)]
+    d.ask("Page.addScriptToEvaluateOnNewDocument", {"source": "IDBFactory.prototype.open = () => { throw new Error('No storage here'); };"})
+    d.reload()
+    d.until("document.body.innerText.includes(\"couldn't open its storage\")", "it to say it can't open its storage", 8)
+    t.says("and what to do", d, "Private browsing windows can block storage. Try a normal window.")
 
 
 @flow("lock now, a wrong passphrase, then the right one")
@@ -502,13 +567,21 @@ def locking(t):
     t.set_up(d)
     t.fill(d)
     had = t.records(d)
+    d.js("window.heard = []; window.tab = new BroadcastChannel('bearings-lock'); tab.onmessage = (e) => heard.push(e.data); 0")
     t.lock(d)
+    t.eq("other tabs are told", d.until("heard.length && heard"), ["lock"])
+    t.hidden("the lock screen", d)
     t.eq("nothing shows while it's locked", readable(d.js("document.documentElement.outerHTML"), TYPED[:-1]), [])
     t.eq("nothing can be read on its disk", readable(json.dumps(t.disk(d)), TYPED), [])
     t.refused("a wrong passphrase", d, "throwaway test vault only?")
     d.click("Unlock")  # with what was typed still there
-    t.unlock(d)
+    t.to_recovery(d, "0000-" * 7 + "0000")
+    t.told("a wrong recovery key", d, "That recovery key didn't work.")
+    d.click("Use your passphrase instead")
+    t.unlock(d)  # straight to the app: a new passphrase is only offered after a recovery key that worked
     t.same("everything is there again", t.records(d), had)
+    d.js("tab.postMessage('lock'); 0")
+    d.until("document.getElementById('gate-pass')", "it to lock when another tab says so")
     d.reload()
     d.until("document.getElementById('gate-pass')", "the lock screen")
     t.unlock(d)
@@ -523,17 +596,53 @@ def left_alone(t):
     t.add_task(d, "Water the plants")
     d.click('[data-action="edit-task"]')
     d.type("#dlg .title-input", "Water the garden")
-    later = "{ const real = Date.now.bind(Date); Date.now = () => real() + %d * 60000; }"
-    d.js(later % 14)
-    d.ask("Input.dispatchKeyEvent", {"type": "keyDown", "key": "Shift", "code": "ShiftLeft", "windowsVirtualKeyCode": 16})
+
+
+    def press(key="Shift", **more):
+        d.ask("Input.dispatchKeyEvent", {"type": "keyDown", "key": key, **more})
+        d.ask("Input.dispatchKeyEvent", {"type": "keyUp", "key": key})
+
+    t.shift(d, 14)
+    press()
     t.ok("14 minutes is still in time", not t.locked(d))
-    d.js(later % 16)
-    d.ask("Input.dispatchKeyEvent", {"type": "keyDown", "key": "Shift", "code": "ShiftLeft", "windowsVirtualKeyCode": 16})
+    t.shift(d, 16)
+    press("x", text="x")
     d.until("document.getElementById('gate-pass')", "it to lock")
+    t.eq("the key that found it locked isn't typed anywhere", d.js("document.getElementById('gate-pass').value"), "")
     t.eq("nothing shows while it's locked", readable(d.js("document.documentElement.outerHTML"), ["Water"]), [])
     t.unlock(d)
     t.eq("the half typed change is back", d.until("document.querySelector('dialog[open] .title-input')?.value"), "Water the garden")
     t.eq("and wasn't saved on its own", t.titles(d), ["Water the plants"])
+    d.click('#dlg [type="submit"]')
+    d.until("!document.querySelector('dialog[open]')", "it to be saved")
+
+    # Another time chosen in Settings.
+    t.go(d, "settings")
+    d.js("{ const s = document.getElementById('set-lock-after'); s.value = '30'; s.dispatchEvent(new Event('change', { bubbles: true })); } 0")
+    t.toast("another time can be chosen", d, "Locks after 30 minutes without use")
+    d.js(f"await {STORE}.flushWrites()")
+    d.ask("Page.addScriptToEvaluateOnNewDocument", {"source": "{ const real = window.setInterval; window.setInterval = (fn, ms, ...a) => real((...x) => { if (ms !== 15000 || window.ticks) fn(...x); }, ms === 15000 ? 100 : ms, ...a); }"})
+    d.reload()  # from here on the look every 15 seconds happens only when it's let, and at once
+    t.unlock(d)
+    t.shift(d, 29)
+    press()
+    t.ok("29 minutes is in time now", not t.locked(d))
+    for name, back in [
+        ("coming back to its tab", "document.dispatchEvent(new Event('visibilitychange'))"),
+        ("coming back to its window", "window.dispatchEvent(new Event('focus'))"),
+        ("coming back with the Back button", "window.dispatchEvent(new Event('pageshow'))"),
+        ("nobody touching it at all", "window.ticks = true"),
+    ]:
+        t.shift(d, 31)
+        d.js(f"{back}; 0")
+        try:
+            d.until("document.getElementById('gate-pass')", "it to lock", 4)
+            locked = True
+        except Exception:  # noqa: BLE001
+            locked = False
+        t.ok(f"it locks: {name}", locked)
+        if locked:
+            t.unlock(d)
 
 
 @flow("forgot the passphrase: the recovery key opens it, and a new passphrase is set")
@@ -573,7 +682,23 @@ def change_passphrase(t):
     t.fill(d)
     had = t.records(d)
     t.go(d, "settings")
+    d.js(f"await {STORE}.saveSettings({{ lastBackupAt: Date.now() }}); 0")
+    t.says("a backup from today is said to be", d, "Your last backup was today.", "Make a fresh one")
+    # 15 days later, only while the screen is drawn once, or it would lock.
+    line = d.js("""{
+      const Now = window.Date;
+      %s
+      window.dispatchEvent(new Event('hashchange'));
+      const p = [...document.querySelectorAll('.set-note')].find((x) => x.innerText.startsWith('Your last backup'));
+      const out = [p.innerText.endsWith('Make a fresh one so it has your recent changes.'), p.classList.contains('is-warn')];
+      window.Date = Now;
+      window.dispatchEvent(new Event('hashchange'));
+      out;
+    }""" % (AT % int((time.time() + 15 * 86400) * 1000)))
+    t.eq("after 15 days it says to make another, and stands out", line, [True, True])
+    had["settings"] = t.records(d)["settings"]
     t.press(d, "set-pass")
+    t.hidden("changing it", d)
     for name, current, first, second, words in [
         ("a poor new one", PASS, "qwertyuiop[]", "qwertyuiop[]", "That's easy to guess"),
         ("two that differ", PASS, NEW_PASS, PASS, "The two passphrases don't match."),
@@ -586,6 +711,8 @@ def change_passphrase(t):
     d.type("#dlg [name=current]", PASS)
     d.click('#dlg [type="submit"]')
     t.toast("it says so", d, "Passphrase changed")
+    t.go(d, "settings")
+    t.says("the backup from before needs the old one", d, "before your passphrase changed. It still opens with the old one, so make a fresh backup.")
     t.lock(d)
     t.refused("the old one", d, PASS)
     t.unlock(d, NEW_PASS)
@@ -725,14 +852,36 @@ def backup_and_back(t):
     d = t.device(s)
     key = t.set_up(d)
     t.fill(d)
+    t.go(d, "settings")
+    # On an iPhone the file goes through the share sheet, which can be closed without saving it.
+    d.js("""Object.defineProperty(navigator, 'userAgent', { value: 'iPhone', configurable: true });
+      navigator.canShare = () => true;
+      navigator.share = () => { window.shared = true; return Promise.reject(new DOMException('Closed', 'AbortError')); }; 0""")
+    t.press(d, "set-backup")
+    d.until("window.shared && !document.querySelector('[data-action=\"set-backup\"]').disabled", "it to be closed without saving")
+    t.eq("a backup that wasn't saved isn't counted", [d.js("said.some((x) => x.includes('Backup downloaded'))"), t.records(d)["settings"]["lastBackupAt"]], [False, None])
+    t.says("Settings still says there is none", d, "You haven't made a backup yet.")
+    d.js("delete navigator.userAgent; delete navigator.canShare; delete navigator.share; 0")
     had = t.records(d)
     path = t.backup(d)
+    t.says("one that was saved is", d, "Your last backup was today.")
     with open(path, encoding="utf-8") as f:
         text = f.read()
     t.ok("the file is named for what it is", re.fullmatch(r"bearings-backup-\d{4}-\d\d-\d\d\.json", os.path.basename(path)))
     t.eq("nothing in the file can be read", readable(text, [*TYPED, key]), [])
     t.eq("it holds every record", {k: sorted(b["id"] for b in v) for k, v in json.loads(text)["data"].items()},
          {k: ["settings"] if k == "settings" else sorted(v) for k, v in had.items()})
+    kept = """new Promise((ok) => {
+      const r = indexedDB.open('bearings-notify', 1);
+      r.onupgradeneeded = () => r.result.createObjectStore('kv', { keyPath: 'id' });
+      r.onsuccess = () => {
+        const tx = r.result.transaction('kv', 'readwrite');
+        const all = tx.objectStore('kv').getAll();
+        %s
+        tx.oncomplete = () => { r.result.close(); ok(all.result.length); };
+      };
+    })"""
+    d.js("await " + kept % "tx.objectStore('kv').put({ id: 'key', value: 'made up' });")  # what notifications keep, on a device that has them on
     t.press(d, "set-erase")
     d.click("Erase everything")
     t.told("erasing asks to be sure", d, "Tick the box to confirm.")
@@ -740,7 +889,9 @@ def backup_and_back(t):
     d.click("Erase everything")
     d.until("document.querySelector('[data-form=\"gate-setup\"]')", "the set-up screen")
     t.eq("nothing is left on the disk", {k: v for k, v in t.disk(d).items() if v}, {})
+    t.eq("nor the key that opens notifications", d.js("await " + kept % ""), 0)
     t.choose(d, path)
+    t.hidden("a backup's passphrase", d)
     d.type("#gate-pass", NEW_PASS)
     d.click("Restore")
     t.told("a wrong passphrase for it", d, "That passphrase doesn't open this backup.")
@@ -858,9 +1009,12 @@ def restore_in_settings(t):
     t.add_task(d, "Buy stamps")
     t.go(d, "settings")
     t.press(d, "set-sync-now")
-    d.until(f"(await import(new URL('js/sync.js', location.origin).href)).status().waiting === 0", "it to be sent")
+    d.until(f"(await import(new URL('js/sync.js', document.baseURI).href)).status().waiting === 0", "it to be sent")
     seen = {k: v["seq"] for k, v in s.sync.records.items()}
     d.file("#set-file", path)
+    d.until("document.querySelector('dialog[open] [data-form=\"set-restore\"]')", "the backup to be read")
+    t.says("it says first what happens to sync", d, "Sync turns off on this device. Turning it back on mixes the backup with what your other devices have")
+    t.hidden("restoring", d)
     d.click("Use the recovery key instead")
     d.type("#dlg [name=code]", key)
     d.click("Replace with backup")
@@ -888,6 +1042,7 @@ def linking(t):
     t.ok("the code is 16 letters and numbers", re.fullmatch(r"([0-9A-HJKMNP-TV-Z]{4}-){3}[0-9A-HJKMNP-TV-Z]{4}", code))
     d2 = t.device(s, hurry=True)
     d2.click("Link this device")
+    t.hidden("linking", d2)
     d2.type("#gate-pass", PASS)
     for name, typed, words in [
         ("too short", code[:9], "That isn't a link code."),
@@ -926,6 +1081,90 @@ def linking(t):
     t.told("a code works once", d3, "That code has already been used, or a newer one replaced it.")
 
 
+@flow("what comes from another device waits while something is being typed, then shows")
+def typing(t):
+    s = t.server()
+    a = t.device(s)
+    t.set_up(a)
+    t.turn_on_sync(a)
+    b = t.device(s)
+    t.link(b, t.link_code(a))
+    t.go(b, "categories")
+    first = b.js("document.querySelector('.cat-name').value")
+    b.type(".cat-name", "Half a na")
+    t.go(a, "categories")
+    a.js(f"await {STORE}.save('categories', {{ name: 'From the other device', color: 'teal', createdAt: Date.now() }}); 0")
+    t.settle(a)
+    t.settle(b)
+    t.eq("it arrived", b.js(f"{STORE}.state.categories.some((c) => c.name === 'From the other device')"), True)
+    t.eq("what's half typed is still there, with the cursor in it", b.js("[document.querySelector('.cat-name').value, document.activeElement.matches('.cat-name')]"), ["Half a na", True])
+    names = "[...document.querySelectorAll('.cat-name')].map((i) => i.value)"
+    b.type(".cat-name", first)
+    b.js("document.activeElement.blur(); 0")
+    b.until(f"{names}.includes('From the other device')", "the other device's category to show")
+    t.eq("nothing half typed was saved", "Half a na" in b.js(names), False)
+
+
+@flow("what Google brings, or coming back to Bearings, waits while something is being typed")
+def typing_google(t):
+    d = t.device(t.server())
+    t.set_up(d)
+    t.go(d, "categories")
+    first = d.js("document.querySelector('.cat-name').value")
+    # As google.js saves an event changed there and a purchase from an alert.
+    ways = {
+        "an event from Google Calendar": f"""{{ const s = {STORE};
+          await s.save('events', {{ title: 'Lunch', date: '2026-12-24', start: 720, end: 780, categoryId: null, deleted: false }}, {{ quiet: true, background: true }});
+          s.emitChange(); }} 0""",
+        "a purchase from an alert": f"await {STORE}.saveMany('transactions', [{{ id: 'made-up', accountId: 'acc', date: '2026-12-24', amount: -725, description: 'Corner Grocery', source: 'alert', importedAt: 1, categoryId: null, note: '' }}], {{ background: true }}); 0",
+        "coming back to it": "document.dispatchEvent(new Event('visibilitychange')); 0",
+    }
+    for name, how in ways.items():
+        d.type(".cat-name", "Half a na")
+        d.js(how)
+        time.sleep(0.3)
+        t.eq(f"{name}: what's half typed is still there, with the cursor in it", d.js("[document.querySelector('.cat-name')?.value, document.activeElement.matches('.cat-name')]"), ["Half a na", True])
+        t.eq(f"{name}: and isn't saved", d.js(f"{STORE}.state.categories.some((c) => c.name === 'Half a na')"), False)
+    d.type(".cat-name", first)
+    d.js("document.activeElement.blur(); 0")
+    # A redraw that can't wait saves what's typed, as leaving the box does, and the screen stays whole.
+    d.type(".cat-name", "Typed to the end")
+    d.js(f"await {STORE}.save('tasks', {{ title: 'Water the plants', minutes: 5 }}); 0")
+    d.until("document.querySelector('.cat-name')?.value === 'Typed to the end'", "the name to be saved")
+
+
+@flow("a tab left open while Bearings was replaced in another locks, says why, and saves nothing")
+def replaced(t):
+    d = t.device(t.server())
+    t.set_up(d)
+    t.go(d, "tasks")
+    t.add_task(d, "Water the plants")
+    d.click('[data-action="edit-task"]')
+    d.type("#dlg .title-input", "For the old one")
+    # As another tab leaves it after restoring a backup of this same Bearings.
+    d.js("""{
+      const db = await new Promise((ok, no) => { const r = indexedDB.open('bearings'); r.onsuccess = () => ok(r.result); r.onerror = no; });
+      await new Promise((ok, no) => {
+        const tx = db.transaction('vault', 'readwrite');
+        const s = tx.objectStore('vault');
+        s.get('vault').onsuccess = (e) => s.put({ ...e.target.result, createdAt: e.target.result.createdAt + 1 });
+        tx.oncomplete = ok;
+        tx.onerror = no;
+      });
+      db.close();
+      0;
+    }""")
+    d.click('#dlg [type="submit"]')
+    d.until("document.getElementById('gate-news')?.innerText.includes('set up again or restored in another tab')", "the lock screen to say why")
+    t.unlock(d)
+    t.eq("what was typed for the old one isn't brought back", d.js("document.querySelectorAll('dialog[open]').length"), 0)
+    t.eq("and wasn't saved", t.titles(d), ["Water the plants"])
+    t.add_task(d, "Mow the lawn")
+    t.eq("it saves again", t.titles(d), ["Mow the lawn", "Water the plants"])
+    # The page notes what couldn't be saved for whoever looks into it.
+    d.errors = [e for e in d.errors if "in another tab" not in str(e)]
+
+
 @flow("a passphrase changed on one device is the one the other asks for")
 def shared_passphrase(t):
     s = t.server()
@@ -935,17 +1174,80 @@ def shared_passphrase(t):
     t.turn_on_sync(d)
     d2 = t.device(s)
     t.link(d2, t.link_code(d))
+
+    def change(old, new):
+        t.go(d, "settings")
+        t.press(d, "set-pass")
+        for box, text in (("current", old), ("next", new), ("next2", new)):
+            d.type(f"#dlg [name={box}]", text)
+        d.click('#dlg [type="submit"]')
+
+    look = "await (await import(new URL('js/sync.js', document.baseURI).href)).lookForKeys()"
     t.lock(d2)
-    t.press(d, "set-pass")
-    for box, text in (("current", PASS), ("next", NEW_PASS), ("next2", NEW_PASS)):
-        d.type(f"#dlg [name={box}]", text)
-    d.click('#dlg [type="submit"]')
+    d2.js(look)
+    change(PASS, NEW_PASS)
     t.toast("it says it's shared", d, "Your other devices switch to it when they're next online.")
+    # The other device was on its lock screen all along, and hasn't looked again by itself.
+    t.shift(d2, 1)
+    t.refused("the old one, on a device that hadn't heard", d2, PASS)
+    d2.until("document.getElementById('gate-news').innerText", "it to say why")
+    d2.click("Use your recovery key")
+    t.eq("nothing is said about the recovery key, which is the same", d2.js("document.getElementById('gate-news').innerText"), "")
+    d2.click("Use your passphrase instead")
+    t.unlock(d2, NEW_PASS)
+    t.lock(d2)
+    # Changed a moment after it looked, which it won't do again for three seconds. Here those never pass.
+    d2.js("{ const now = Date.now(); Date.now = () => now; } 0")
+    d2.js(look)
+    change(NEW_PASS, "a third set of made-up words")
+    t.toast("changed again", d, "Your other devices switch to it")
+    t.unlock(d2, "a third set of made-up words")
+    # Changed while the other device is open.
+    change("a third set of made-up words", NEW_PASS)
+    t.toast("and again", d, "Your other devices switch to it")
+    t.settle(d2)
+    t.go(d2, "settings")
+    t.says("Settings on the other device says so", d2, "Your passphrase was changed on another device")
+    # Offline, neither device can know what the other did, and neither says it does.
+    t.lock(d2)
+    s.down = True
+    change(NEW_PASS, PASS)
+    t.toast("it doesn't say it's shared when it isn't", d, "Passphrase changed here. Your other devices get it once this one reaches the sync server.")
+    d2.js(look)
+    d2.type("#gate-pass", PASS)
+    d2.click("Unlock")
+    t.told("the new one on a device that can't have heard", d2, "If you changed it on another device, this one hasn't heard yet: use the old one here, and it catches up once it's online.")
+    t.unlock(d2, NEW_PASS)
+    t.lock(d2)
+    s.down = False
+    t.settle(d)
     d2.reload()
     d2.until("/^Your passphrase was changed on another device/.test(document.getElementById('gate-news')?.innerText)", "the lock screen to say it changed")
-    t.refused("the old one on the other device", d2, PASS)
-    t.unlock(d2, NEW_PASS)
+    t.refused("the old one on the other device", d2, NEW_PASS)
+    t.unlock(d2, PASS)
     t.eq("the new one opens it", t.titles(d2), ["Water the plants"])
+
+    # Changed on a device with a newer Bearings, in a way this one can't read.
+    t.settle(d2)
+    t.lock(d2)
+    s.down = True
+    d2.js("""{
+      const { READS } = await import(new URL('js/keys.js', document.baseURI).href);
+      const db = await new Promise((ok, no) => { const r = indexedDB.open('bearings'); r.onsuccess = () => ok(r.result); r.onerror = no; });
+      await new Promise((ok, no) => {
+        const tx = db.transaction('sync', 'readwrite');
+        const s = tx.objectStore('sync');
+        s.get('state').onsuccess = (e) => s.put({ ...e.target.result, keysNewer: `99 for ${READS}` });
+        tx.oncomplete = ok;
+        tx.onerror = no;
+      });
+      db.close();
+    } 0""")
+    d2.reload()
+    d2.type("#gate-pass", "the one from the newer device")
+    d2.click("Unlock")
+    t.told("the lock screen says why it can't work here", d2, "If you changed it on another device, this one has to be updated first: reload this page while you're online.")
+    t.unlock(d2, PASS)
 
 
 @flow("erase a locked device, then link it again: everything that synced comes back")
@@ -957,20 +1259,99 @@ def erase_and_link(t):
     t.turn_on_sync(d)
     d2 = t.device(s)
     t.link(d2, t.link_code(d))
+    s.down = True
+    t.go(d2, "tasks")
+    t.add_task(d2, "Never sent")
     t.lock(d2)
+    s.down = False
     d2.click("Use your recovery key")
     d2.click("Other ways in")
     t.press(d2, "gate-erase-start")
+    t.says("it says what will be lost", d2, "1 change here hasn't synced yet. It will be lost.")
     d2.type("#gate-sure", "yes")
     d2.click("Erase everything")
     t.told("it wants the word", d2, "Type the word erase to confirm.")
-    t.eq("nothing is erased before that", len(t.disk(d2)["tasks"]), 1)
+    t.eq("nothing is erased before that", len(t.disk(d2)["tasks"]), 2)
     d2.type("#gate-sure", "erase")
     d2.click("Erase everything")
     d2.until("document.querySelector('[data-form=\"gate-setup\"]')", "the set-up screen")
     t.eq("nothing is left on the disk", {k: v for k, v in t.disk(d2).items() if v}, {})
     t.link(d2, t.link_code(d))
     t.same("everything is back", t.records(d2), t.records(d))
+
+
+@flow("turn off sync with and without erasing the server's copy, and take back a server that's in use")
+def sync_off(t):
+    s = t.server()
+    d = t.device(s)
+    t.set_up(d)
+    t.add_task(d, "Water the plants")
+    t.turn_on_sync(d)
+    had = sorted(s.sync.records)
+    t.press(d, "set-sync-off")
+    d.click('#dlg [type="submit"]')
+    t.toast("off", d, "Sync is off on this device")
+    t.eq("the server's copy stays unless you say so", sorted(s.sync.records), had)
+    t.turn_on_sync(d)
+    t.press(d, "set-sync-off")
+    d.click("#dlg [name=erase]")
+    d.click('#dlg [type="submit"]')
+    t.toast("off and erased", d, "Sync is off and the server's copy is erased")
+    t.eq("and it is", list(s.sync.records), [])
+
+    d2 = t.device(s)
+    t.set_up(d2)
+    t.add_task(d2, "Buy stamps")
+    t.turn_on_sync(d2)
+    theirs = sorted(s.sync.records)
+    t.go(d, "settings")
+    t.press(d, "set-sync-on")
+    d.click('#dlg [type="submit"]')
+    d.until(ERROR, "it to say the server is in use")
+    d.click("Cancel")
+    t.says("Settings says why it's off", d, "Your sync server is in use by a different Bearings")
+    t.press(d, "set-sync-free")
+    code = "A-CODE-MADE-UP-FOR-THIS-CHECK"
+    s.sync.reset_code = code
+    d.click("Erase it and start over")
+    d.until(ERROR, "a code that isn't in Cloudflare to be turned away")
+    t.eq("the copy there is untouched", sorted(s.sync.records), theirs)
+    d.type("#dlg [name=code]", code)  # one that was there already
+    d.click("Erase it and start over")
+    t.toast("taken back", d, "The server is yours again and sync is on.")
+    t.settle(d)
+    t.eq("it holds this device's copy and nothing else", sorted(i for k, i in s.sync.records if k == "tasks"), sorted(t.records(d)["tasks"]))
+
+
+@flow("something damaged on the disk: Settings and Today say so, and it goes only when told to")
+def damaged(t):
+    d = t.device(t.server())
+    t.set_up(d)
+    t.add_task(d, "Water the plants")
+    d.js("""{
+      const db = await new Promise((ok, no) => { const r = indexedDB.open('bearings'); r.onsuccess = () => ok(r.result); r.onerror = no; });
+      await new Promise((ok, no) => {
+        const tx = db.transaction('tasks', 'readwrite');
+        const s = tx.objectStore('tasks');
+        s.getAll().onsuccess = (e) => { const r = e.target.result[0]; s.put({ ...r, ct: (r.ct[0] === 'A' ? 'B' : 'A') + r.ct.slice(1) }); };
+        tx.oncomplete = ok;
+        tx.onerror = no;
+      });
+      db.close();
+      0;
+    }""")
+    d.reload()
+    t.unlock(d)
+    for name in ("today", "settings"):
+        t.go(d, name)
+        t.ok(f"{name} says so", d.js("!!document.querySelector('#view [data-action=\"damaged-drop\"]')"))
+    t.says("in words", d, "1 task couldn't be opened on this device, so it isn't shown.")
+    t.eq("it's still on the disk", len(t.disk(d)["tasks"]), 1)
+    t.press(d, "damaged-drop")
+    d.click("Delete the damaged copy")
+    t.toast("it goes when told to", d, "Damaged copy deleted")
+    t.eq("from the disk too", t.disk(d)["tasks"], [])
+    d.errors = [e for e in d.errors if "OperationError" not in str(e)]
 
 
 # ---------- Offline and updates ----------
@@ -993,6 +1374,10 @@ def offline(t):
     task = next(i for i, r in t.records(d)["tasks"].items() if r["title"] == "Buy stamps")
     t.go(d, "settings")
     d.until("/couldn.t be reached .*1 change is waiting to go out/.test(document.getElementById('sync-state').innerText)", "it to say the change is waiting")
+    d.js("said.length = 0")
+    t.press(d, "set-sync-now")
+    t.toast("Sync now doesn't say it did", d, "the sync server couldn't be reached")
+    t.ok("nor that it's synced", not d.js("said.includes('Synced')"))
     d.reload()
     d.until("document.getElementById('gate-pass')", "the lock screen, offline")
     t.unlock(d)
@@ -1056,7 +1441,7 @@ def update(t):
     t.eq("and a new device gets both tasks", t.titles(d2), ["Buy stamps", "Water the plants"])
 
 
-@gap("an update cut off partway leaves the offline copy all one version", "step 3")
+@flow("an update cut off partway leaves the offline copy all one version")
 def cut_off(t):
     s = t.server()
     t.rig(s)
@@ -1074,9 +1459,447 @@ def cut_off(t):
     old = [p for p, h in files.items() if h == sha(t.root, p) != sha(to, p)]
     t.ok("there is an offline copy", new or old)
     t.eq("files from the other version", (new if len(new) < len(old) else old), [])
+    t.eq("it's still the version it was", t.offline_copy(d), whole_copy(t.root))
+    # One old file among the new ones, as when part of the host is behind.
+    s.down, s.only = False, None
+    path = os.path.join(to, "js", "store.js")
+    with open(path, "rb") as f:
+        new_one = f.read()
+    shutil.copy(os.path.join(t.root, "js", "store.js"), path)
+    d.reload()
+    d.js("""{
+      const r = await navigator.serviceWorker.getRegistration();
+      await r.update().catch(() => {});
+      while (r.installing) await new Promise((ok) => setTimeout(ok, 20)); // until it's kept or given up on
+    } 0""")
+    t.eq("a mix isn't taken", t.offline_copy(d), whole_copy(t.root))
+    with open(path, "wb") as f:
+        f.write(new_one)
+    d.reload()
+    t.offline_ready(d, to)
+    t.eq("once it's all there, it is", t.offline_copy(d), whole_copy(to))
 
 
-@gap("when the host answers with an error, the saved copy opens instead", "step 3")
+@flow("a new version waits for what's being done, and starts by itself on the lock screen")
+def new_version(t):
+    s = t.server()
+    d = t.device(s)
+    t.set_up(d)
+    t.offline_ready(d, t.root)
+    t.go(d, "tasks")
+    t.add_task(d, "Water the plants")
+    d.click('[data-action="edit-task"]')
+    d.type("#dlg .title-input", "Water the garden")
+    to = t.next_version()
+    s.root = to
+    d.js("window.samePage = true")
+    d.js("await (await navigator.serviceWorker.getRegistration()).update(); 0")
+    t.offline_ready(d, to)
+    runs = t.running(d)
+    t.eq("the open page goes on with the version it began with", runs, {p: sha(t.root, p) for p in runs})
+    t.eq("and what's half typed is still there", d.js("[window.samePage, document.querySelector('dialog[open] .title-input')?.value]"), [True, "Water the garden"])
+    d.click('#dlg [type="submit"]')
+    d.until("!document.querySelector('dialog[open]')", "it to be saved")
+    t.go(d, "settings")
+    d.click("Lock now")
+    d.until("!window.samePage && document.getElementById('gate-pass')", "the lock screen of the new version")
+    runs = t.running(d)
+    t.eq("the new one is whole", runs, {p: sha(to, p) for p in runs})
+    t.unlock(d)
+    t.eq("with everything", t.titles(d), ["Water the garden"])
+
+
+@flow("the set-up screen with nothing typed takes a new version by itself, and lets a newer one change the storage")
+def setup_updates(t):
+    s = t.server()
+    d = t.device(s)
+    d.until("document.querySelector('[data-form=\"gate-setup\"]')", "the set-up screen")
+    t.offline_ready(d, t.root)
+    s.root = to = t.next_version()
+    d.js("window.samePage = true")
+    t.look_for_update(d)
+    t.offline_ready(d, to)
+    d.until("!window.samePage && document.querySelector('[data-form=\"gate-setup\"]')", "it to start again")
+    t.eq("all of it is the new version", d.js("(await caches.keys()).join()"), cache_name(to))
+    # A version after that one changes the storage itself, from another window.
+    beside = t.window(d, s.url + "icon.svg")
+    beside.js("""{
+      window.upgraded = false;
+      const had = (await indexedDB.databases()).find((x) => x.name === 'bearings').version;
+      const r = indexedDB.open('bearings', had + 1);
+      r.onupgradeneeded = () => { window.upgraded = true; r.transaction.abort(); };
+      r.onerror = (e) => e.preventDefault();
+    } 0""")
+    beside.until("window.upgraded", "it to let go of the storage")
+    t.ok("it let go by itself", beside.js("window.upgraded"))
+    d.errors = [e for e in d.errors if "newer Bearings" not in str(e)]
+
+
+@flow("locking while a lot is still being saved, with a new version ready, keeps all of it")
+def lock_while_saving(t):
+    s = t.server()
+    d = t.device(s)
+    t.set_up(d)
+    t.offline_ready(d, t.root)
+    s.root = to = t.next_version()
+    d.js("window.samePage = true")
+    t.look_for_update(d)
+    t.offline_ready(d, to)
+    d.js(f"""{{
+      const s = {STORE};
+      setTimeout(() => {{
+        s.saveMany('tasks', Array.from({{ length: 1500 }}, (_, i) => ({{ id: `t${{i}}`, title: `Task ${{i}}` }}))).catch(() => {{}});
+        s.lockEverywhere();
+      }});
+    }} 0""")
+    d.until("!window.samePage && document.getElementById('gate-pass')", "the lock screen of the new version", 60)
+    t.unlock(d)
+    t.eq("all of it was saved", len(t.titles(d)), 1500)
+
+
+@flow("a new version doesn't start while the device is asking for a fingerprint")
+def update_while_asking(t):
+    s = t.server()
+    d = t.device(s, fingerprint=True)
+    d.type("#gate-pass", PASS)
+    d.type("#gate-pass2", PASS)
+    d.click("Continue")
+    t.shown_key(d)
+    d.click("#gate-saved")
+    d.click("#gate-continue")
+    t.press(d, "gate-device-on")
+    d.until("document.title === 'Today, Bearings'", "Today")
+    t.offline_ready(d, t.root)
+    t.lock(d)
+    d.ask("WebAuthn.setAutomaticPresenceSimulation", {"authenticatorId": d.finger, "enabled": False})
+    d.js("window.samePage = true")
+    t.press(d, "gate-device")
+    s.root = to = t.next_version()
+    t.look_for_update(d)
+    t.offline_ready(d, to)
+    time.sleep(1)
+    t.ok("the page is still the one that asked", d.js("window.samePage"))
+    t.unlock(d)  # with the passphrase instead
+    t.go(d, "settings")
+    d.click("Lock now")
+    d.until("!window.samePage && document.getElementById('gate-pass')", "the new version, once it's locked again")
+
+
+@flow("a new version isn't held up by another page at the same address, and says so when another window holds it up")
+def other_windows(t):
+    s = t.server()
+    s.was = t.root  # Bearings in a folder, with something else beside it
+    d = t.device()
+    here = s.url + "was/"
+    d.open(here)
+    d.ask("Page.addScriptToEvaluateOnNewDocument", {"source": SAID})
+    d.js(SAID)
+    t.set_up(d)
+    t.turn_on_sync(d)
+    t.offline_ready(d, t.root)
+    beside = t.window(d, s.url + "icon.svg")
+    s.was = first = t.next_version()
+    t.look_for_update(d)
+    t.offline_ready(d, first)
+    t.ok("the other page is still open", beside.js("location.pathname") == "/icon.svg")
+
+    s.sync.meta["format"] = 2
+    t.settle(d)
+    d.until("document.getElementById('behind')", "the line")
+    beside.open(here)
+    beside.until("document.getElementById('gate-pass') && navigator.serviceWorker.controller", "the second window")
+    d.ask("Page.bringToFront")
+    time.sleep(1.5)  # a browser doesn't put one to sleep that's still busy with the storage
+    beside.ask("Page.setWebLifecycleState", {"state": "frozen"})
+    s.was = second = t.next_version(2)
+    d.reload()
+    t.unlock(d)
+    t.go(d, "settings")
+    d.until("document.getElementById('update-state')", "Settings to say it's waiting")
+    t.says("what to do", d, "Close your other Bearings tabs and windows, then reload this page")
+    d.until("document.getElementById('behind')?.innerText.includes('close your other Bearings tabs and windows')", "the line on every screen to say it too")
+    beside.ask("Page.setWebLifecycleState", {"state": "active"})  # as when someone goes to it to close it
+    beside.shut()
+    d.reload()
+    t.offline_ready(d, second, 60)  # the browser itself waits up to half a minute after a sleeping one closes
+    d.reload()
+    t.unlock(d)
+    t.go(d, "settings")
+    t.ok("then it doesn't say it any more", not d.js("!!document.getElementById('update-state')"))
+    t.eq("and its files come from the new version", d.js("(await (await fetch('js/app.js')).text()).split('// next version').length - 1"), 2)
+    d.errors = [e for e in d.errors if "newer Bearings" not in str(e)]
+
+
+@flow("a device with hardly any room left still gets a new version, and says when it can't keep it for offline")
+def no_room(t):
+    s = t.server()
+    d = t.device(s)
+    t.set_up(d)
+    t.add_task(d, "Water the plants")
+    t.offline_ready(d, t.root)
+
+    def room(n):
+        d.ask("Storage.overrideQuotaForOrigin", {"origin": s.url.rstrip("/"), **({} if n is None else {"quotaSize": n})})
+
+    used = d.js("(await navigator.storage.estimate()).usage")
+    room(used + 300000)  # not enough for two copies
+    s.root = first = t.next_version()
+    d.reload()
+    t.kept_whole(d, first)
+    t.eq("the new one took the place of the old one, whole", t.offline_copy(d), whole_copy(first))
+    s.down = True
+    d.reload()
+    t.unlock(d)
+    t.eq("and opens offline", t.titles(d), ["Water the plants"])
+    s.down = False
+
+    room(300000)  # not enough for one
+    s.root = second = t.next_version(2)
+    d.reload()
+    d.until("!(await caches.keys()).length && navigator.serviceWorker.controller && !(await navigator.serviceWorker.getRegistration()).waiting", "the new version to take over without a copy")
+    d.reload()
+    d.until("document.getElementById('gate-pass')", "the lock screen")
+    code = t.running(d)
+    t.eq("it runs, whole", code, {p: sha(second, p) for p in code})
+    t.unlock(d)
+    t.eq("with everything", t.titles(d), ["Water the plants"])
+    t.go(d, "settings")
+    d.until("document.getElementById('update-state')", "Settings to say it")
+    t.says("what's wrong and what to do", d, "There isn't enough space on this device")
+    t.eq("no half copy is left", t.offline_copy(d), {})
+    room(None)
+    d.reload()
+    t.kept_whole(d, second)
+    t.eq("with room again, it's kept", t.offline_copy(d), whole_copy(second))
+
+
+@flow("without room for an offline copy, locking while offline leaves the lock screen there")
+def no_copy_offline(t):
+    s = t.server()
+    d = t.device(s)
+    t.set_up(d)
+    t.add_task(d, "Water the plants")
+    t.offline_ready(d, t.root)
+    d.ask("Storage.overrideQuotaForOrigin", {"origin": s.url.rstrip("/"), "quotaSize": 300000})
+    s.root = to = t.next_version()
+    d.js("window.samePage = true; window.took = 0; navigator.serviceWorker.addEventListener('controllerchange', () => { window.took += 1; }); 0")
+    t.look_for_update(d)
+    d.until("window.took && !(await caches.keys()).length", "the new version to take over without a copy")
+    s.down = True
+    t.go(d, "settings")
+    d.click("Lock now")
+    d.until("document.getElementById('gate-pass')", "the lock screen")
+    time.sleep(1)
+    t.eq("the page is still there", d.js("[!!window.samePage, !!document.getElementById('gate-pass')]"), [True, True])
+    t.unlock(d)
+    t.eq("and opens, with everything", t.titles(d), ["Water the plants"])
+    s.down = False
+    t.go(d, "settings")
+    d.click("Lock now")
+    d.until("!window.samePage && document.getElementById('gate-pass')", "the new version, once there's a connection")
+    runs = t.running(d)
+    t.eq("whole", runs, {p: sha(to, p) for p in runs})
+
+
+# From the moment it's told, everything the worker asks of the browser's storage for the offline copy is an
+# error, or only what it asks about one kind of file.
+SICK = """let sick = null;
+for (const m of ['keys', 'open', 'match', 'has', 'delete']) {
+  const real = CacheStorage.prototype[m];
+  CacheStorage.prototype[m] = function (...a) {
+    return sick !== null && (!sick || (m === 'match' && String(a[0]).endsWith(sick))) ? Promise.reject(new DOMException('Unexpected internal error.', 'UnknownError')) : real.apply(this, a);
+  };
+}
+self.addEventListener('message', (e) => { if (e.data?.sick !== undefined) { sick = e.data.sick; e.ports[0].postMessage(1); } });
+"""
+
+
+@flow("when the browser gives errors for the offline copy, Bearings still opens and still gets a new version")
+def sick_storage(t):
+    def with_sick(by, start="null"):
+        root = t.next_version(by)
+        path = os.path.join(root, "sw.js")
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(SICK.replace("let sick = null", f"let sick = {start}") + text)
+        return root
+
+    s = t.server(with_sick(0))
+    d = t.device(s)
+    t.set_up(d)
+    t.add_task(d, "Water the plants")
+    t.offline_ready(d, s.root)
+
+    def told(what):
+        d.js("{ const c = new MessageChannel(); const p = new Promise((ok) => { c.port1.onmessage = ok; }); navigator.serviceWorker.controller.postMessage({ sick: %s }, [c.port2]); await p; } 0" % json.dumps(what))
+
+    def opens(when, root):
+        d.reload()
+        d.until("document.getElementById('gate-pass')", f"{when}: the lock screen")
+        runs = t.running(d)
+        t.eq(f"{when}: all of it is one version", runs, {p: sha(root, p) for p in runs})
+        t.unlock(d)
+        t.eq(f"{when}: it opens with everything", t.titles(d), ["Water the plants"])
+
+    told("store.js")
+    opens("errors for one file", s.root)
+    told("")
+    opens("errors for everything", s.root)
+    first, s.root = s.root, with_sick(1, "''")
+    d.js("await (await navigator.serviceWorker.getRegistration()).update(); 0")
+    d.until("!(await navigator.serviceWorker.getRegistration()).waiting && !(await navigator.serviceWorker.getRegistration()).installing", "the next version to take over")
+    opens("with the next version", s.root)
+    told(None)
+    d.reload()
+    t.kept_whole(d, s.root)
+    s.down = True
+    opens("once the errors are over, offline", s.root)
+    d.errors = [e for e in d.errors if "store.js" not in str(e)]  # what it says as it starts again
+
+
+@flow("a line half typed in the quick add box is still there after a lock with a new version ready")
+def quick_line_kept(t):
+    s = t.server()
+    d = t.device(s)
+    t.set_up(d)
+    t.offline_ready(d, t.root)
+    t.go(d, "tasks")
+    d.type("#quick-input", "Water the plants friday")
+    s.root = to = t.next_version()
+    d.js("window.samePage = true")
+    t.look_for_update(d)
+    t.offline_ready(d, to)
+    t.shift(d, 16)
+    d.js("window.dispatchEvent(new Event('focus')); 0")
+    d.until("document.getElementById('gate-pass')", "the lock screen")
+    time.sleep(1)
+    t.unlock(d)
+    t.go(d, "tasks")
+    t.eq("the line is still there", d.js("document.getElementById('quick-input').value"), "Water the plants friday")
+    d.js("{ const el = document.getElementById('quick-input'); el.value = ''; el.dispatchEvent(new Event('input', { bubbles: true })); } 0")
+    t.go(d, "settings")
+    d.click("Lock now")
+    d.until("!window.samePage && document.getElementById('gate-pass')", "the new version, once nothing is half typed")
+
+
+@flow("a page that's loading while its copy makes way for the next version stays all one version")
+def makes_way(t):
+    def held(by):
+        """A copy of this version, or a later one, that waits to be told before it fetches most of its code."""
+        root = t.next_version(by)
+        app, rest = os.path.join(root, "js", "app.js"), os.path.join(root, "js", "held.js")
+        os.replace(app, rest)
+        with open(app, "w", encoding="utf-8") as f:
+            f.write("while (sessionStorage.hold && !window.go) { window.held = true; await new Promise((ok) => setTimeout(ok, 20)); }\nawait import('./held.js');\n" + "// next version\n" * by)
+        path = os.path.join(root, "sw.js")
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text.replace("'js/app.js',", "'js/app.js', 'js/held.js',", 1))
+        files.stamp(root)
+        return root
+
+    s = t.server()
+    s.was = first = held(0)  # in a folder, so a page beside it can reach the copies without being one of Bearings' own
+    d = t.device()
+    d.open(s.url + "was/")
+    d.until("document.getElementById('gate-pass')", "the set-up screen")
+    t.offline_ready(d, first)
+    beside = t.window(d, s.url + "icon.svg")
+    s.was = second = held(1)
+
+    def while_loading(gone, what):
+        d.js("sessionStorage.hold = 'yes'; window.__old = true")
+        d.ask("Page.reload")
+        d.until("!window.__old && window.held", "the page to begin")
+        beside.js(f"for (const n of await caches.keys()) {{ const c = await caches.open(n); for (const r of await c.keys()) if ({what}) await c.delete(r); }} 0")
+        t.eq(gone, beside.js(f"let left = 0; for (const n of await caches.keys()) for (const r of await (await caches.open(n)).keys()) if ({what}) left += 1; left"), 0)
+        d.js("delete sessionStorage.hold; window.began = window.go = true")
+        d.until("document.getElementById('gate-pass')", "the set-up screen")
+        return t.running(d)
+
+    runs = while_loading("the copy isn't whole any more", "r.url.endsWith('/was/')")
+    t.eq("it gets the rest from the copy it began with", {p for p, h in runs.items() if h != sha(first, p)}, set())
+    t.ok("without starting again", d.js("!!window.began"))
+    t.offline_ready(d, second)
+    d.reload()
+    s.was = third = held(2)
+    runs = while_loading("the copy is gone", "true")
+    t.eq("with none of it left it starts again, as the next one", {p for p, h in runs.items() if h != sha(third, p)}, set())
+    d.reload()
+    t.kept_whole(d, third)
+    d.errors = [e for e in d.errors if "held.js" not in str(e)]  # what it says as it starts again
+
+
+@flow("the offline copy is made again if the browser cleared it")
+def cleared_copy(t):
+    s = t.server()
+    d = t.device(s)
+    t.set_up(d)
+    t.offline_ready(d, t.root)
+    d.js("for (const n of await caches.keys()) await caches.delete(n); 0")
+    d.reload()
+    t.kept_whole(d, t.root)
+    t.eq("whole", t.offline_copy(d), whole_copy(t.root))
+    s.down = True
+    d.reload()
+    d.until("document.getElementById('gate-pass')", "it to open offline")
+
+
+@flow("when a newer version has to change the storage, what's half typed in another window can still be saved")
+def storage_upgrade(t):
+    s = t.server()
+    d = t.device(s)
+    t.set_up(d)
+    t.go(d, "tasks")
+    t.add_task(d, "Water the plants")
+    d.click('[data-action="edit-task"]')
+    d.type("#dlg .title-input", "Water the garden")
+    d.js("window.samePage = true")
+    beside = t.window(d, s.url + "icon.svg")
+    # As a newer version opens it. It's let go of again, so that this one can open it afterwards.
+    beside.js("""{
+      window.upgraded = false;
+      const had = (await indexedDB.databases()).find((x) => x.name === 'bearings').version;
+      const r = indexedDB.open('bearings', had + 1);
+      r.onupgradeneeded = () => { window.upgraded = true; r.transaction.abort(); };
+      r.onerror = (e) => e.preventDefault();
+    } 0""")
+    time.sleep(1.5)
+    t.eq("the page and what's typed are still there", d.js("[window.samePage, document.querySelector('dialog[open] .title-input')?.value]"), [True, "Water the garden"])
+    t.ok("it says what to do", "Save or close what you have open here" in d.text() + d.js("said.join()"))
+    t.eq("and the newer one waits", beside.js("window.upgraded"), False)
+    d.click('#dlg [type="submit"]')
+    beside.until("window.upgraded", "the newer one to go on")
+    d.until("!window.samePage && document.getElementById('gate-pass')", "the page to start again")
+    t.unlock(d)
+    t.eq("it was saved", t.titles(d), ["Water the garden"])
+    d.errors = [e for e in d.errors if "newer Bearings" not in str(e)]
+
+
+@flow("the offline copy never holds a sign-in answer, or any address that isn't Bearings' own file")
+def nothing_kept(t):
+    s = t.server()
+    d = t.device(s)
+    d.until("document.getElementById('gate-pass')", "the set-up screen")
+    t.offline_ready(d, t.root)
+    for path in ["oauth.html#access_token=made-up-answer&state=x", "oauth.html?code=made-up-answer", "no-such-page?note=made-up-answer", "?from=made-up-answer"]:
+        d.open(s.url + path)
+        d.js("1")
+    kept = d.js("""{
+      const out = [];
+      for (const n of await caches.keys()) for (const r of await (await caches.open(n)).keys()) out.push(r.url);
+      out;
+    }""")
+    t.eq("addresses with an answer in them", [u for u in kept if "made-up" in u], [])
+    t.eq("only its own files", sorted(u.removeprefix(s.url) for u in kept), sorted(p.removeprefix("./") for p in shell(t.root)))
+    s.down = True
+    d.open(s.url + "no-such-page")
+    d.until("document.getElementById('gate-pass')", "Bearings to open at an unknown address")
+
+
+@flow("when the host answers with an error, the saved copy opens instead")
 def host_trouble(t):
     s = t.server()
     t.rig(s)
@@ -1095,6 +1918,36 @@ def host_trouble(t):
     if opened:
         t.unlock(d)
         t.eq("and it opens what was there", t.titles(d), ["Water the plants"])
+
+
+@flow("another device has a newer version: every screen says so, nothing is saved, and a backup still works")
+def newer(t):
+    s = t.server()
+    d = t.device(s)
+    t.set_up(d)
+    t.fill(d)
+    t.turn_on_sync(d)
+    t.go(d, "tasks")
+    s.sync.meta["format"] = 2
+    t.settle(d)
+    d.until("document.getElementById('behind')", "the line")
+    d.ask("Emulation.setDeviceMetricsOverride", {"width": 320, "height": 640, "deviceScaleFactor": 1, "mobile": False})
+    for name in SCREENS:
+        t.go(d, name)
+        t.ok(f"the {name} screen says it", "reload this page while you're online" in d.js("document.getElementById('behind')?.innerText || ''"))
+        t.eq(f"the {name} screen fits a narrow phone", d.js("document.documentElement.scrollWidth <= innerWidth"), True)
+        t.eq(f"the button on the {name} screen is big enough to tap", d.js("document.querySelector('#behind .btn')?.offsetHeight >= 44"), True)
+    d.ask("Emulation.clearDeviceMetricsOverride")
+    t.go(d, "tasks")
+    had = t.records(d)
+    d.js("said.length = 0")
+    d.type("#quick-input", "Buy stamps")
+    t.enter(d)
+    t.toast("a new task is turned away", d, "has a newer Bearings")
+    t.same("nothing was saved", t.records(d), had)
+    with open(t.backup(d), encoding="utf-8") as f:
+        t.eq("a backup has it all", len(json.load(f)["data"]["tasks"]), len(had["tasks"]))
+    d.errors = [e for e in d.errors if "newer Bearings" not in str(e)]
 
 
 # ---------- Backups from other versions ----------
@@ -1184,8 +2037,8 @@ PLANNED_WORDS = ["bench", "Lend your", "to hand", "ladder", "sweep", "chair", "s
 FOCUS = "(document.activeElement?.id || document.activeElement?.dataset?.id || document.activeElement?.tagName)"
 
 
-def planned(t):
-    d = t.device(t.server())
+def planned(t, server=None):
+    d = t.device(server or t.server())
     t.set_up(d)
     d.js(PLANNED)
     return d
@@ -1518,6 +2371,242 @@ def open_meanwhile(t):
     t.eq("skipped, the next one has both", has(nxt, "title", "minutes", "doneAt"), ["Sweep under the bench", 90, None])
 
 
+RUN = "(await import(new URL('js/ui.js', location.origin).href)).runAction"
+
+
+@flow("an event's form that stays open never wipes what another device saves")
+def event_meanwhile(t):
+    d = t.device(t.server())
+    t.set_up(d)
+    # Mondays in January 2027: the 4th, the 11th, the 18th and the 25th.
+    weekly = {"title": "Kite club", "categoryId": None, "repeat": {"unit": "week", "every": 1, "days": [1], "until": None}, "startDate": "2027-01-04", "start": 600, "end": 660}
+    for id, ev in {
+        "once": {"title": "Kite repair", "categoryId": None, "repeat": "once", "date": "2027-01-05", "start": 600, "end": 660, "exceptions": {}},
+        "club": {**weekly, "exceptions": {"2027-01-11": {"title": "Kite club, indoors"}}},
+        "team": {**weekly, "title": "Kite team", "exceptions": {}},
+    }.items():
+        d.js(f"await {STORE}.save('events', {json.dumps({'id': id, **ev})}); 0")
+
+    def start(id, date=None, name=None):
+        d.js(f"{RUN}('edit-event', {{ dataset: {{ id: '{id}', date: '{date or ''}' }} }}); 0")
+        opened(d)
+        if name:
+            d.type("#dlg [name=title]", name)
+
+    def has(id, *fields):
+        r = one(d, "events", id)
+        return [r.get(k) for k in fields]
+
+    start("once", name="Mend the kite")
+    change(d, "events", "once", {"date": "2027-01-07", "start": 780, "end": 840, "overlapOk": True})
+    d.click("Save")
+    t.toast("it says something else is kept too", d, "Event saved. What was changed somewhere else since is kept too.")
+    t.eq("a name typed here, a day and time saved there: both stay", has("once", "title", "date", "start", "end", "overlapOk"), ["Mend the kite", "2027-01-07", 780, 840, True])
+    d.click("Undo")
+    t.toast("undone", d, "Undone")
+    t.eq("Undo takes back only what was typed here", has("once", "title", "date", "start"), ["Kite repair", "2027-01-07", 780])
+
+    start("once")
+    pick(d, "start", "09:00")
+    change(d, "events", "once", {"title": "Kite repairs", "start": 900, "end": 960})
+    d.click("Save")
+    t.toast("changed in both places, it says which is kept", d, "Event saved. The time was also changed since: yours is kept.")
+    t.eq("yours is, and the rest is theirs", has("once", "title", "start", "end"), ["Kite repairs", 540, 600])
+
+    start("club", "2027-01-18")
+    pick(d, "end", "12:00")
+    change(d, "events", "club", {"title": "Kite society", "exceptions": {"2027-01-11": {"title": "Kite club, indoors"}, "2027-01-25": {"cancelled": True}}})
+    d.click("Save")
+    t.toast("it saves", d, "Event saved")
+    t.eq("one day changed here: the new name and the day taken out there both stay", has("club", "title", "start", "end", "exceptions"),
+         ["Kite society", 600, 660, {"2027-01-11": {"title": "Kite club, indoors"}, "2027-01-25": {"cancelled": True}, "2027-01-18": {"end": 720}}])
+
+    # Choosing all of them swaps what the form shows. That isn't something typed.
+    start("club", "2027-01-11")
+    d.click('#dlg [name=scope][value="all"]')
+    pick(d, "end", "11:30")
+    change(d, "events", "club", {"title": "The kite society"})
+    d.click("Save")
+    t.toast("it saves", d, "Event saved")
+    t.eq("all of them changed here: the new name there stays, and so does the day's own", [*has("club", "title", "end"), has("club", "exceptions")[0]["2027-01-11"]],
+         ["The kite society", 690, {"title": "Kite club, indoors"}])
+
+    start("club", "2027-01-18", "Kite society, long")
+    change(d, "events", "club", {"exceptions": {"2027-01-18": {"cancelled": True}}})
+    d.click("Save")
+    t.told("a day that was taken out meanwhile: it stops to say so", d, "This day was taken out or moved somewhere else since. Save again to put it back.")
+    t.eq("nothing is saved yet", has("club", "exceptions"), [{"2027-01-18": {"cancelled": True}}])
+    d.click("Save")
+    t.toast("then it saves", d, "Event saved")
+    t.eq("with the day back", has("club", "exceptions"), [{"2027-01-18": {"title": "Kite society, long"}}])
+
+    start("team", "2027-01-18", "Kite team, away")
+    change(d, "events", "team", {"repeat": {"unit": "week", "every": 1, "days": [2], "until": None}, "startDate": "2027-01-05"})
+    d.click("Save")
+    t.told("a day it no longer comes up on: it stops to say so, and what Save does now", d, "This no longer comes up on Monday, January 18: its days were changed somewhere else since. Saving now changes all of them.")
+    t.eq("nothing is saved yet", has("team", "title", "exceptions"), ["Kite team", {}])
+    t.eq("the form is about all of them now, with what was typed", [title(d), d.js("!!document.querySelector('#dlg [name=scope]')")], ["Kite team, away", False])
+    d.click("Save")
+    t.toast("then it saves", d, "Event saved")
+    t.eq("all of them, on their new days", [has("team", "title", "exceptions"), has("team", "repeat")[0]["days"]], [["Kite team, away", {}], [2]])
+
+    # One day moved here keeps its new day, whatever became of the others.
+    tuesdays = {"repeat": {"unit": "week", "every": 1, "days": [2], "until": None}, "startDate": "2027-01-05"}
+    d.js(f"await {STORE}.save('events', {json.dumps({'id': 'class', **weekly, 'title': 'Kite class', 'exceptions': {}})}); 0")
+    start("class", "2027-01-18")
+    pick(d, "date", "2027-01-20")
+    change(d, "events", "class", {**tuesdays, "overlapOk": True})
+    d.click("Save")
+    t.toast("a day that was moved here is saved, though the others changed", d, "Event saved. What was changed somewhere else since is kept too.")
+    moved = d.js(f"{STORE}.state.events.filter((e) => e.from === 'class').map((e) => [e.title, e.date, e.repeat])")
+    t.eq("it's on its new day, and the others are as they were changed", [moved, has("class", "title", "overlapOk"), has("class", "repeat")[0]["days"]], [[["Kite class", "2027-01-20", "once"]], ["Kite class", True], [2]])
+
+    # A one-time event that repeats by now, on days other than its own: there's no day to choose.
+    d.js(f"await {STORE}.save('events', {json.dumps({'id': 'fair', 'title': 'Kite fair', 'categoryId': None, 'repeat': 'once', 'date': '2027-01-07', 'start': 600, 'end': 660, 'exceptions': {}})}); 0")
+    start("fair", "2027-01-07", "Kite market")
+    change(d, "events", "fair", {**tuesdays, "date": None})
+    d.click("Save")
+    t.toast("one that repeats on other days now is saved", d, "Event saved. What was changed somewhere else since is kept too.")
+    t.eq("the name is on all of them, where it shows", has("fair", "title", "exceptions"), ["Kite market", {}])
+
+    # Deleting one day of an event that's gone by then.
+    d.js(f"await {STORE}.save('events', {json.dumps({'id': 'gone', **weekly, 'title': 'Kite choir', 'exceptions': {}})}); 0")
+    start("gone", "2027-01-18")
+    change(d, "events", "gone", {"deleted": True})
+    d.click('#dlg [data-role="delete"]')
+    d.click('#dlg [data-role="delete"]')
+    t.toast("deleting a day of an event that was deleted since says so", d, "This event was already deleted somewhere else")
+    t.eq("and doesn't bring the others back", has("gone", "deleted", "exceptions"), [True, {}])
+
+    start("once", name="Mend kites")
+    change(d, "events", "once", {"repeat": weekly["repeat"], "startDate": "2027-01-04", "date": None})
+    d.click("Save")
+    t.toast("one that repeats now is saved, still repeating", d, "Event saved. What was changed somewhere else since is kept too.")
+    t.eq("with the name", [has("once", "title")[0], has("once", "repeat")[0]["days"]], ["Mend kites", [1]])
+
+
+@flow("no other form that stays open wipes what another device saves, nor does deleting from it")
+def forms_meanwhile(t):
+    d = planned(t)
+    account = {"name": "Kite money", "kind": "checking", "balance": {"amount": 5000, "asOf": "2026-12-01", "by": "hand", "setAt": 1}, "lastImportAt": None, "fileKeys": [], "csv": None}
+    bank = {"amount": 7000, "asOf": "2026-12-20", "by": "file", "setAt": 2}
+    forms = [  # what it is, where it's kept, the record, how it's opened, the box typed in, its field, what another device saves meanwhile
+        ("an account", "accounts", account, "money-edit-account", "name", "name", {"balance": bank, "lastImportAt": 5, "fileKeys": ["a", "b"]}),
+        ("a transaction", "transactions", {"accountId": "accounts1", "date": "2026-12-02", "description": "Kite string", "amount": -900, "source": "hand", "categoryId": None, "sortedBy": None, "note": ""},
+         "money-edit-txn", "description", "description", {"amount": -950, "note": "Two spools"}),
+        ("a bill", "moneyPlans", {"kind": "bill", "name": "Kite field", "amount": 2000, "varies": False, "repeat": {"unit": "month", "every": 1, "until": None}, "from": "2026-12-15", "key": "field"},
+         "bill-edit", "name", "name", {"amount": 2500, "key": "kite field"}),
+        ("a planned cost", "moneyPlans", {"kind": "planned", "name": "New kite", "amount": 9000, "date": "2027-03-01", "from": "2026-12", "doneAt": None}, "plan-edit", "name", "name", {"amount": 9900, "date": "2027-04-01"}),
+        ("a goal", "moneyPlans", {"kind": "goal", "name": "Kite trip", "target": 50000, "accountId": "accounts1", "share": None, "by": None}, "goal-edit", "name", "name", {"target": 60000, "by": "2027-08-01"}),
+        ("a test case", "life", {"kind": "test", "situation": "Lend the kite", "decision": "", "marks": {"bench": "fits"}}, "fw-test-edit", "situation", "situation", {"decision": "Lent it", "marks": {"bench": "strains"}}),
+        ("something from your past", "life", {"kind": "mark", "title": "The kite shop", "on": "2014", "end": None, "going": False, "about": False, "note": ""}, "mark-edit", "title", "title", {"note": "By the pier.", "on": "2014-06"}),
+        ("something that changed", "life", {"kind": "change", "title": "The kite shop closed", "on": "2020", "end": None, "going": False, "about": False, "note": ""}, "change-edit", "title", "title", {"note": "For good.", "on": "2020-03"}),
+    ]
+    for i, (name, store, rec, action, box, field, more) in enumerate(forms, 1):
+        id = f"{store}{i}"
+
+        def start():
+            d.js(f"{RUN}('{action}', {{ dataset: {{ id: '{id}' }} }}); 0")
+            opened(d)
+
+        d.js(f"await {STORE}.save('{store}', {json.dumps({'id': id, **rec})}); 0")
+        start()
+        d.type(f"#dlg [name={box}]", "Typed here")
+        change(d, store, id, more)
+        d.click("Save")
+        d.until("!document.getElementById('dlg').open", f"{name} to be saved")
+        now = one(d, store, id)
+        t.eq(f"{name}: what was typed is saved, and what another device saved stays", {k: now[k] for k in [field, *more]}, {field: "Typed here", **more})
+        start()
+        change(d, store, id, {field: "Named there"})
+        d.click('#dlg [data-role="delete"]')
+        d.click('#dlg [data-role="delete"]')
+        d.until("!document.getElementById('dlg').open", f"{name} to be deleted")
+        now = one(d, store, id)
+        t.eq(f"{name}: deleted, it's still what another device made of it", [now["deleted"], now[field]], [True, "Named there"])
+        d.js("said.length = 0")
+        d.click("Undo")
+        t.toast(f"{name}: undone", d, "Undone")
+        now = one(d, store, id)
+        t.eq(f"{name}: and Undo brings that back", [bool(now.get("deleted")), now[field]], [False, "Named there"])
+
+    # Boxes of one record, marks of one test case and months of one budget each count on their own.
+    d.js(f"await {STORE}.save('life', {json.dumps({'id': 'rec1', 'kind': 'record', 'group': 'education', 'fields': {'school': 'Kite school'}, 'notes': '', 'from': '2026-01', 'to': None})}); 0")
+    keys = d.js("(await import(new URL('js/records.js', location.origin).href)).GROUPS.find((g) => g.key === 'education').fields.map((f) => f.key)")
+    d.js(f"{RUN}('rec-edit', {{ dataset: {{ id: 'rec1' }} }}); 0")
+    opened(d)
+    d.type(f"#dlg [name=f_{keys[0]}]", "Typed here")
+    change(d, "life", "rec1", {"fields": {"school": "Kite school", keys[1]: "Written there"}, "to": "2026-11"})
+    d.click("Save")
+    d.until("!document.getElementById('dlg').open", "the record to be saved")
+    now = one(d, "life", "rec1")
+    t.eq("a record: a box typed in here and another filled in there both stay", [now["fields"].get(keys[0]), now["fields"].get(keys[1]), now["to"]], ["Typed here", "Written there", "2026-11"])
+    d.js(f"await {STORE}.save('moneyCats', {json.dumps({'id': 'kites', 'name': 'Kites', 'kind': 'spend', 'order': 1, 'budgets': {'2026-01': 1000}})}); 0")
+    made = one(d, "moneyCats", "kites")["createdAt"]
+    t.go(d, "money")
+    d.js(f"{RUN}('budget-edit', {{ dataset: {{}} }}); 0")
+    opened(d)
+    d.type('#dlg .bud-row[data-id="kites"] input[name="name"]', "Typed here")
+    change(d, "moneyCats", "kites", {"budgets": {"2026-01": 1000, "2026-02": 2000}})
+    d.click('#dlg [type="submit"]')
+    d.until("!document.getElementById('dlg').open", "the budgets to be saved")
+    now = one(d, "moneyCats", "kites")
+    t.eq("a budget: a new name here and an amount set there both stay", [now["name"], now["budgets"], now["createdAt"]], ["Typed here", {"2026-01": 1000, "2026-02": 2000}, made])
+
+    # A category that came with Bearings, and one of your own. "No budget from this month on" is an amount too.
+    month, later = d.js("[0, 1].map((n) => { const d = new Date(); return new Date(d.getFullYear(), d.getMonth() + n, 15).toISOString().slice(0, 7); })")
+    for id, name, budgets in (("mc-4", "Groceries", {"2026-01": 40000}), ("mc-5", "Eating out", {month: 2000, later: None}), ("kites", "Kites", {"2026-01": 1000})):
+        d.js(f"await {STORE}.save('moneyCats', {json.dumps({'id': id, 'name': name, 'kind': 'spend', 'order': 1, 'budgets': budgets})}); 0")
+    d.js(f"{RUN}('budget-edit', {{ dataset: {{}} }}); 0")
+    opened(d)
+    amount = '#dlg .bud-row[data-id="%s"] input[name="amount"]'
+    for id, typed in (("mc-4", ""), ("mc-5", "60"), ("kites", "")):
+        d.js(f"{{ const el = document.querySelector({json.dumps(amount % id)}); el.value = '{typed}'; el.dispatchEvent(new Event('input', {{ bubbles: true }})); }} 0")
+    change(d, "moneyCats", "kites", {"order": 3})
+    d.js("said.length = 0")
+    d.click('#dlg [type="submit"]')
+    t.toast("budgets emptied or set in the form are saved", d, "Budgets saved")
+    t.eq("emptied, there's none from this month on", [one(d, "moneyCats", id)["budgets"] for id in ("mc-4", "kites")], [{"2026-01": 40000, month: None}, {"2026-01": 1000, month: None}])
+    t.eq("set, it goes on past a month that had none", one(d, "moneyCats", "mc-5")["budgets"], {month: 6000})
+
+    breaks = lambda: d.js(f"{STORE}.state.settings.schoolDays.map((x) => x[2])")
+    d.js(f"await {STORE}.saveSettings({{ schoolDays: [['2027-03-01', '2027-03-01', 'Kite day'], ['2027-03-02', '2027-03-02', 'Wind day']] }}); 0")
+    d.js(f"{RUN}('set-breaks'); 0")
+    opened(d)
+    d.js("{ const el = document.querySelector('#dlg [name=days]'); el.value = '2027-03-01 Kite day\\n2027-03-04 Typed here'; el.dispatchEvent(new Event('input', { bubbles: true })); } 0")
+    d.js(f"await {STORE}.saveSettings({{ schoolDays: [['2027-03-01', '2027-03-01', 'Kite day'], ['2027-03-02', '2027-03-02', 'Wind day'], ['2027-03-03', '2027-03-03', 'Written there']] }}); 0")
+    d.click("Save")
+    d.until("!document.getElementById('dlg').open", "the breaks to be saved")
+    t.eq("school breaks: one added and one taken out here, and one added there", breaks(), ["Kite day", "Written there", "Typed here"])
+
+    def piece(id):
+        d.js(f"{RUN}('fw-edit', {{ dataset: {{ id: '{id}' }} }}); 0")
+        opened(d)
+
+    piece("bench")
+    change(d, "life", "bench", {"why": "It saves an hour."})
+    d.click("Take it out")
+    d.until("document.querySelector('#dlg [name=reason]')", "the reasons")
+    change(d, "life", "bench", {"inLife": "Swept each night."})
+    d.click("Take it out")
+    d.until("!document.getElementById('dlg').open", "it to be taken out")
+    t.eq("a belief taken out keeps what another device wrote", [one(d, "life", "bench")[k] for k in ("status", "why", "inLife")], ["retired", "It saves an hour.", "Swept each night."])
+    was = one(d, "life", "lend")["status"]
+    piece("lend")
+    d.click("Take it out")
+    d.until("document.querySelector('#dlg [name=reason]')", "the reasons")
+    change(d, "life", "lend", {"status": "retired", "retiredFrom": was, "retiredReason": "Done there", "retiredAt": 5})
+    d.click("Take it out")
+    d.until("!document.getElementById('dlg').open", "it to be taken out")
+    t.eq("one that another device took out first can still come back as it was", [one(d, "life", "lend")[k] for k in ("status", "retiredFrom")], ["retired", was])
+    piece("sweep")
+    change(d, "life", "sweep", {"why": "It clears the head."})
+    d.click('#dlg [data-role="delete"]')
+    d.click('#dlg [data-role="delete"]')
+    d.until("!document.getElementById('dlg').open", "it to be deleted")
+    t.eq("a practice deleted is what another device made of it", [one(d, "life", "sweep")[k] for k in ("deleted", "why")], [True, "It clears the head."])
+
+
 @flow("Tasks & Planning: Undo after Mark done takes back what was typed in the form too")
 def done_undone(t):
     d = planned(t)
@@ -1829,6 +2918,70 @@ def locked_there(t):
     t.eq("and then the one behind it", d.js("document.querySelector('#dlg [name=title]').value"), "Buy finer sandpaper")
 
 
+@flow("Tasks & Planning: a new version waits for a form left half typed through a link")
+def update_while_away(t):
+    s = t.server()
+    d = planned(t, s)
+    t.offline_ready(d, t.root)
+    t.go(d, "tasks")
+    d.click('[data-action="edit-task"][data-id="sand"]')
+    d.type("#dlg [name=title]", "Buy finer sandpaper")
+    follow(d, '#dlg .jump[data-id="bench"]', "magnetism")
+    to = t.next_version()
+    s.root = to
+    d.js("window.samePage = true")
+    t.look_for_update(d)
+    t.offline_ready(d, to)
+    idle(d)
+    time.sleep(1.5)
+    t.ok("locked, the page doesn't start again and lose it", d.js("window.samePage === true"))
+    t.unlock(d)
+    d.js("history.back()")
+    screen(d, "tasks")
+    opened(d)
+    t.eq("what was typed is still there", d.js("document.querySelector('#dlg [name=title]').value"), "Buy finer sandpaper")
+    d.click('#dlg [type="submit"]')
+    d.until("!document.getElementById('dlg').open", "it to be saved")
+    t.go(d, "settings")
+    d.click("Lock now")
+    d.until("!window.samePage && document.getElementById('gate-pass')", "the lock screen of the new version")
+    runs = t.running(d)
+    t.eq("saved, the new version starts", runs, {p: sha(to, p) for p in runs})
+    t.unlock(d)
+    t.ok("with what was typed", "Buy finer sandpaper" in t.titles(d))
+
+
+@flow("Tasks & Planning: a newer version that has to change the storage waits for a form left half typed through a link")
+def storage_while_away(t):
+    s = t.server()
+    d = planned(t, s)
+    t.go(d, "tasks")
+    d.click('[data-action="edit-task"][data-id="sand"]')
+    d.type("#dlg [name=title]", "Buy finer sandpaper")
+    follow(d, '#dlg .jump[data-id="bench"]', "magnetism")
+    d.js("window.samePage = true")
+    beside = t.window(d, s.url + "icon.svg")
+    beside.js("""{
+      window.upgraded = false;
+      const had = (await indexedDB.databases()).find((x) => x.name === 'bearings').version;
+      const r = indexedDB.open('bearings', had + 1);
+      r.onupgradeneeded = () => { window.upgraded = true; r.transaction.abort(); };
+      r.onerror = (e) => e.preventDefault();
+    } 0""")
+    time.sleep(1.5)
+    t.eq("the page is still there, and the newer one waits", [d.js("window.samePage"), beside.js("window.upgraded")], [True, False])
+    t.ok("it says which one to open", re.search(r'"[^"]+" has changes you didn\'t save', d.text() + d.js("said.join()")))
+    d.js("history.back()")
+    screen(d, "tasks")
+    opened(d)
+    d.click('#dlg [type="submit"]')
+    beside.until("window.upgraded", "the newer one to go on")
+    d.until("!window.samePage && document.getElementById('gate-pass')", "the page to start again")
+    t.unlock(d)
+    t.ok("what was typed was saved", "Buy finer sandpaper" in t.titles(d))
+    d.errors = [e for e in d.errors if "newer Bearings" not in str(e)]
+
+
 @flow("Tasks & Planning: what needs you, and the plans to check after a belief changes")
 def needs(t):
     d = planned(t)
@@ -1999,5 +3152,7 @@ def shell_files(t):
             for m in re.findall(r"""(?:^|[\s;}])(?:from|import)\s*\(?\s*['"](\.{1,2}/[^'"]+)['"]""", text):
                 todo.append(os.path.normpath(os.path.join(os.path.dirname(path), m)).replace("\\", "/"))
     t.ok("the files the app uses were found", len(used) > 40)
+    t.ok("the page itself is on the list", "./" in kept)
+    used.discard("index.html")  # kept as ./
     t.eq("each file it uses is on the list", sorted(used - set(kept)), [])
     t.eq("nothing is on it that it doesn't use", sorted(set(kept) - used - {"./"}), [])

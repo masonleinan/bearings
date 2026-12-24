@@ -194,7 +194,7 @@ export function syncNow() {
 }
 
 async function syncOnce() {
-  if (store.getStatus() !== 'open' || !anyOn()) return;
+  if (store.getStatus() !== 'open' || !anyOn() || store.behind()) return;
   if (!hasKey()) throw new GoogleError('no-key');
   // While something here can't be opened, a missing event would look deleted, and a missing
   // transaction would be brought in again without your changes.
@@ -225,6 +225,7 @@ async function syncOnce() {
 }
 
 async function calendarOnce() {
+  const from = store.vaultId();
   let calendarId = settings().calendarId;
   let items;
   try {
@@ -270,7 +271,8 @@ async function calendarOnce() {
     await call('DELETE', `${cal(calendarId)}/events/${gid}`).catch((err) => { if (err.code !== 'gone') throw err; });
   }
 
-  // Then Bearings.
+  // Then Bearings, if it's still the same one. After a restore, the next look compares anew.
+  if (store.vaultId() !== from) return;
   for (const b of p.toBearings) {
     const id = b.id || (await store.stableId('gcal', b.gid));
     const had = store.state.events.find((e) => e.id === id);
@@ -285,7 +287,7 @@ async function calendarOnce() {
     delete map[id];
   }
   if (p.toBearings.length || p.deleteBearings.length) store.emitChange();
-  await db.put('sync', mapRec);
+  await store.saveNotes(mapRec, from);
 }
 
 /* ---------- Bank alerts from Gmail ---------- */
@@ -325,6 +327,7 @@ const hasAccount = (id) => !!id && store.state.accounts.some((x) => x.id === id 
 
 async function alertsOnce() {
   if (Date.now() < pausedUntil) return;
+  const here = store.vaultId();
   const a = alertSettings();
   const since = [addDays(todayKey(), -30), a.since || addDays(todayKey(), -LOOK_BACK)].sort()[1];
   const seenRec = (await db.get('sync', SEEN_ID).catch(() => null)) || { id: SEEN_ID, ids: [] };
@@ -392,8 +395,9 @@ async function alertsOnce() {
     if (slowDown(err)) { pausedUntil = Date.now() + PAUSE; err.code = 'slow-down'; }
     throw err;
   } finally {
-    // Keep what was read, even when a check stops partway.
-    if (fresh.length) {
+    // Keep what was read, even when a check stops partway. Not in a backup that was restored meanwhile: it
+    // has a list of its own, and the next check reads what's missing there.
+    if (fresh.length && store.vaultId() === here) {
       await store.saveMany('transactions', fresh, { background: true });
       alertCounts.added += fresh.length;
       const { sortAll } = await import('./views/budget.js');
@@ -405,7 +409,7 @@ async function alertsOnce() {
     seenRec.again = again;
     seenRec.unproven = unproven.slice(-100);
     alertCounts.unproven = unproven.length;
-    await db.put('sync', seenRec);
+    await store.saveNotes(seenRec, here);
   }
 }
 

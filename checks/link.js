@@ -93,6 +93,27 @@ async function newRecovery(d, pass = PASS) {
 
 /* ---------- Everything arrives ---------- */
 
+check('everything arrives however few records the server sends at a time', async (w) => {
+  const a = await w.ready('a', { sync: true });
+  await a.store.saveMany('tasks', many(20));
+  await a.syncs();
+  w.server.fault = async (route, body, go) => {
+    const res = await go();
+    if (route !== 'pull' || res.status !== 200) return res;
+    const all = await res.json();
+    if (all.records.length < 2) return answer(200, all);
+    return answer(200, { ...all, records: all.records.slice(0, 1), seq: all.records[0].seq, more: true });
+  };
+  const b = await w.device('b');
+  await link(b, await a.sync.makeLinkCode());
+  w.ok('it took many requests', w.server.asked('pull').length > 20);
+  w.eq('a new device has all of it', b.all(), a.all());
+  await a.store.saveMany('tasks', many(20).map((t) => ({ ...t, minutes: 90 })));
+  await a.syncs();
+  await b.syncs();
+  w.eq('and so do later changes', [b.sync.status().problem, b.all()], [null, a.all()]);
+});
+
 check('a new device gets exactly the same records with the passphrase, and has them after a restart', async (w) => {
   const a = await w.ready('a', { sync: true });
   await fill(a);
@@ -480,9 +501,19 @@ check('a server that answers nonsense while linking leaves the new device clean'
     await w.refuses(`the records come as ${name}`, link(b, code), "didn't accept that");
     await clean(w, b, `the records come as ${name}`);
   }
-  w.server.fault = null;
+  // Rubbish among good records doesn't stop those.
+  w.server.fault = async (route, body, go) => {
+    const res = await go();
+    if (route !== 'pull') return res;
+    const all = await res.json();
+    return answer(200, { ...all, records: [null, 7, ...all.records, 'none'] });
+  };
   await link(b, code);
-  w.eq('once it makes sense again, the same code brings everything', b.all(), a.all());
+  w.eq('once it makes sense again, the same code brings everything, rubbish or not', b.all(), a.all());
+  await a.store.save('tasks', { id: 'later', title: 'After linking' });
+  await a.syncs();
+  await b.syncs();
+  w.eq('and so it goes on', b.all(), a.all());
 });
 
 check('a record damaged on the way does not stop the rest, and a good copy follows', async (w) => {
@@ -512,6 +543,29 @@ check('a record damaged on the way does not stop the rest, and a good copy follo
   await a.syncs(); // the settings were merged with the ones it started with, so they go round once
   w.eq('the same on both', a.all(), b.all());
   w.eq('the first device kept its settings', a.state.settings.checkIn, 455);
+});
+
+check('a device that locks right after linking still hears of a new passphrase', async (w) => {
+  quick(w);
+  const a = await w.ready('a', { sync: true });
+  await a.syncs();
+  const b = await w.device('b');
+  const code = await a.sync.makeLinkCode();
+  // It locks before it has synced once by itself.
+  w.server.fault = async (route, body, go) => {
+    if (body.token && linked) throw new TypeError('Failed to fetch');
+    return go();
+  };
+  let linked = false;
+  b.store.subscribe(() => { linked = b.status === 'open'; });
+  await link(b, code);
+  b.store.lock();
+  w.server.fault = null;
+  await a.store.changePassphrase(PASS, 'another invented test phrase');
+  await a.syncs();
+  await b.sync.lookForKeys();
+  await b.unlock('another invented test phrase');
+  w.eq('it opens with the new one', b.status, 'open');
 });
 
 check("a record damaged on the server itself is said to be damaged until it's saved again", async (w) => {
@@ -585,6 +639,50 @@ check('a passphrase or recovery key changed on one device reaches the other, ope
   w.eq('locked: only the new recovery key opens it', await opensWithRecovery(b, [a.recovery, recovery]), [recovery]);
   await b.unlock(NEWER);
   w.eq('the records are untouched', b.all(), a.all());
+
+  // What's said about a change goes as soon as the new one is used or replaced here, each on its own.
+  const both = async (pass, next) => {
+    await a.store.changePassphrase(pass, next);
+    const code = await newRecovery(a, next);
+    await a.syncs();
+    await b.syncs();
+    w.eq('both are news', Object.keys(b.store.keyNews() || {}).sort(), ['pass', 'recovery']);
+    return code;
+  };
+  const code = await both(NEWER, PASS);
+  b.store.lock();
+  await b.store.unlockWithRecovery(code);
+  w.eq('after using the new recovery key, only the passphrase is news', Object.keys(b.store.keyNews() || {}), ['pass']);
+  await both(PASS, NEW);
+  await newRecovery(b, NEW);
+  w.eq('after making another recovery key here, too', Object.keys(b.store.keyNews() || {}), ['pass']);
+  await b.store.changePassphrase(NEW, NEWER);
+  w.eq('and after changing the passphrase here, nothing is', b.store.keyNews(), null);
+});
+
+check('a passphrase and recovery key made while a clock ran a day ahead can still be changed', async (w) => {
+  quick(w);
+  const a = await w.ready('a', { sync: true });
+  const b = await w.linked(a, 'b');
+  await b.syncs();
+  const DAY = 86400000;
+  a.clock.off = DAY;
+  await a.store.changePassphrase(PASS, NEW);
+  const early = await newRecovery(a, NEW);
+  await a.syncs();
+  await b.syncs();
+  a.clock.off = 0;
+  const were = a.store.keyTimes();
+  await a.store.changePassphrase(NEW, NEWER);
+  const late = await newRecovery(a, NEWER);
+  w.ok('the later ones count as later', a.store.keyTimes().pass > were.pass && a.store.keyTimes().recovery > were.recovery);
+  await a.syncs();
+  await b.syncs();
+  await a.syncs();
+  for (const d of [a, b]) {
+    w.eq(`${d.name}: only the last passphrase opens it`, await opensWith(d, [PASS, NEW, NEWER]), [NEWER]);
+    w.eq(`${d.name}: only the last recovery key opens it`, await opensWithRecovery(d, [early, late]), [late]);
+  }
 });
 
 check('the passphrase changed on one device and the recovery key on another at once: both count', async (w) => {
@@ -744,7 +842,7 @@ check('linking is only offered on a device with nothing on it', async (w) => {
   w.eq('one with Bearings on it does not', has(await screens(used)), ['Bearings is locked', false]);
 });
 
-gap('linking in a tab left open from before does not replace a Bearings set up since', 'found', async (w) => {
+check('linking in a tab left open from before does not replace a Bearings set up since', async (w) => {
   quick(w);
   const a = await w.ready('a', { sync: true });
   const b = await w.device('b');
@@ -756,15 +854,23 @@ gap('linking in a tab left open from before does not replace a Bearings set up s
   w.eq('what was set up is still there', [await b.unlock(NEW).then(() => 'opens', () => "doesn't open"), b.store.findTask('mine')?.title], ['opens', 'Only on this device']);
 });
 
-gap('linking before the first device could send anything does not add a second set of starter categories', 'found', async (w) => {
+check('linking before the first device could send anything does not add a second set of starter categories', async (w) => {
   quick(w);
   const a = await w.ready('a');
   const had = Object.keys(a.all().categories).sort();
   w.server.fault = (route, body, go) => (route === 'push' ? answer(500, { error: 'busy' }) : go());
   await a.sync.turnOn();
   const b = await w.device('b');
-  await a.sync.makeLinkCode().then((code) => link(b, code)).catch(() => {}); // being told to wait would be fine too
+  await w.refuses('a code', a.sync.makeLinkCode(), "hasn't all reached your sync server yet");
+  // Version 38 did make one.
+  const code = a.cx.newLinkCode();
+  const sealed = await a.cx.sealLink(a.cx.parseLinkCode(code), await a.store.vaultForLink());
+  await w.server.handle('link', JSON.stringify({ token: await a.store.syncToken(), ...sealed }));
+  await w.refuses('linking with it', link(b, code), "hasn't sent what it has yet");
+  w.eq('nothing was saved there', [b.status, (await b.disk()).rows.vault], ['setup', []]);
   w.server.fault = null;
+  await a.syncs();
+  await link(b, code); // the same code, once there is something to fetch
   for (const d of [a, b, a]) await d.syncs();
   w.eq('the first device has the categories it had', Object.keys(a.all().categories).sort(), had);
 });

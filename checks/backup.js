@@ -176,10 +176,20 @@ check('a record that is damaged on the device is left out of its backup, and Bea
   const d = await w.ready();
   await fill(d);
   const had = d.all();
-  await d.tamper((rows) => {
+  const good = await textOf(d);
+  const spoilOne = () => d.tamper((rows) => {
     const r = rows.tasks.find((x) => x.id === 't1');
     r.ct = spoil(r.ct);
   });
+  await spoilOne();
+  await openAgain(d, d.recovery);
+  // A good backup put back while it's open brings the record back, and it's in the next backup too.
+  w.eq('it is damaged', d.store.damagedKeys(), ['tasks:t1']);
+  await restore(d, good, { recovery: d.recovery });
+  same(w, 'a good backup mends it', [d.store.damagedKeys(), d.all()], [[], had]);
+  w.eq('and it counts as mended', (await d.store.makeBackup()).data.tasks.map((r) => r.id).sort(), Object.keys(had.tasks).sort());
+
+  await spoilOne();
   await openAgain(d, d.recovery);
   const text = await textOf(d);
   delete had.tasks.t1;
@@ -196,7 +206,7 @@ check('a record that is damaged on the device is left out of its backup, and Bea
   const b = await d.store.makeBackup();
   w.eq('damaged settings are left out as well', [b.data.settings, damagedWords(d.store.damagedKeys())], [[], '1 task and your settings']);
   await restore(e, JSON.stringify(b), { recovery: d.recovery });
-  same(w, 'and the rest still restores', e.all(), { ...had, settings: { settings: { id: 'settings', checkIn: 360, lockAfter: 15, lastBackupAt: null } } });
+  same(w, 'and the rest still restores', e.all(), { ...had, settings: { settings: { id: 'settings', checkIn: 360, lockAfter: 15, lastBackupAt: null, at: { checkIn: 0, lockAfter: 0, lastBackupAt: 0 } } } });
 });
 
 /* ---------- Putting one back ---------- */
@@ -301,19 +311,26 @@ check('going round from backup to restore and back again changes nothing', async
   same(w, 'back where it began', d.all(), had);
 });
 
-check('a backup of a few thousand records is quick, and exact', async (w) => {
+check('a backup of a few thousand records is exact, and takes no more steps than a small one', async (w) => {
   const d = await w.ready();
   await d.store.saveMany('transactions', Array.from({ length: 3000 }, (_, i) => ({ id: `x${i}`, account: 'a1', amount: -i / 100, payee: `Invented shop ${i}`, date: '2030-01-02' })));
   await d.store.saveMany('tasks', Array.from({ length: 1000 }, (_, i) => ({ id: `t${i}`, title: `Task ${i}`, minutes: i % 60, deleted: i % 7 === 0 })));
-  const from = performance.now();
   const text = await textOf(d);
   const e = await w.device('empty');
+  // Counted rather than timed, since how long it takes depends on what else the computer is doing.
+  const { IDBDatabase, SubtleCrypto } = e.frame.contentWindow;
+  const n = { transaction: 0, deriveKey: 0 };
+  for (const [of, name] of [[IDBDatabase.prototype, 'transaction'], [SubtleCrypto.prototype, 'deriveKey']]) {
+    const was = of[name];
+    of[name] = function counted(...a) {
+      n[name]++;
+      return was.apply(this, a);
+    };
+  }
   await restore(e, text, { recovery: d.recovery });
-  const took = performance.now() - from;
   w.ok('all 4000 of them', e.state.transactions.length === 3000 && e.state.tasks.length === 1000);
   w.ok('exactly the same', plain(e.all()) === plain(d.all()), 'something differs');
-  // Usually about a second. This is for something that became many times slower.
-  w.ok('in good time', took < 15000, `${Math.round(took)} ms`);
+  w.ok('not a step for each record', n.transaction > 0 && n.transaction < 20 && n.deriveKey < 20, plain(n));
 });
 
 /* ---------- Files that are wrong ---------- */
@@ -361,6 +378,7 @@ check('a file that is not a whole backup is refused in plain words, and nothing 
     'a passphrase that takes hours to try': edited(text, (b) => { b.vault.kdf.rounds = 1e12; }),
     'keys that are not code': edited(text, (b) => { b.vault.kdf.salt = '***'; }),
     'no records': edited(text, (b) => { delete b.data; }),
+    'a trick name among the records': text.replace('"data":{', '"data":{"__proto__":{"tasks":[]},'),
     'records under a trick name': edited(text, (b) => { delete b.data; }).replace(/\}$/, ',"data":{"__proto__":{"tasks":[]}}}'),
     'no tasks part': dropped('tasks'),
     'no categories part': dropped('categories'),
@@ -447,7 +465,7 @@ check('unusual but good backups restore exactly', async (w) => {
   same(w, 'and after a restart', e.all(), want);
 });
 
-gap('a backup from a newer Bearings is not mistaken for a damaged one', 'step 3', async (w) => {
+check('a backup from a newer Bearings is not mistaken for a damaged one', async (w) => {
   const d = await w.ready();
   const [text, disk] = [await textOf(d), await d.disk()];
   const err = await told(() => restore(d, edited(text, (b) => { b.version = 2; }), { recovery: d.recovery }));
@@ -455,7 +473,7 @@ gap('a backup from a newer Bearings is not mistaken for a damaged one', 'step 3'
   w.ok('it says so in plain words', err?.plain && /newer|update/i.test(err.message) && !/isn't a Bearings backup/.test(err.message), String(err?.message));
 });
 
-gap('records of a kind this version does not know are never dropped in silence', 'step 3', async (w) => {
+check('records of a kind this version does not know are never dropped in silence', async (w) => {
   const d = await w.ready();
   await fill(d);
   const b = await d.store.makeBackup();
@@ -529,7 +547,7 @@ check('closing the app in the middle of a restore leaves all of the old or all o
   }
 });
 
-gap('something saved in the same moment as a restore cannot spoil what was restored', 'found', async (w) => {
+check('something saved in the same moment as a restore cannot spoil what was restored', async (w) => {
   const other = await another(w);
   const d = await w.ready();
   await fill(d);
@@ -575,7 +593,7 @@ check('a restore in one tab, and the keys and lock screen of another', async (w)
   same(w, 'nothing on the disk changed', await d.disk(), disk);
 });
 
-gap('a tab left open through a restore cannot save its old records into the new ones', 'found', async (w) => {
+check('a tab left open through a restore cannot save its old records into the new ones', async (w) => {
   const other = await another(w);
   const d = await w.ready();
   await fill(d);
@@ -590,7 +608,7 @@ gap('a tab left open through a restore cannot save its old records into the new 
   same(w, 'exactly the backup', d.all(), other.all);
 });
 
-gap('a backup made in a tab left open through a restore can be restored', 'found', async (w) => {
+check('a backup made in a tab left open through a restore can be restored', async (w) => {
   const other = await another(w);
   const d = await w.ready();
   const t = await d.tab();
@@ -608,7 +626,7 @@ gap('a backup made in a tab left open through a restore can be restored', 'found
   w.ok('one of the two recovery keys restores it', !mine || !theirs, `${mine?.message} / ${theirs?.message}`);
 });
 
-gap('a backup opens with the new passphrase, also from a tab that was open when it changed', 'found', async (w) => {
+check('a backup opens with the new passphrase, also from a tab that was open when it changed', async (w) => {
   const d = await w.ready();
   await fill(d);
   const t = await d.tab();
@@ -620,7 +638,7 @@ gap('a backup opens with the new passphrase, also from a tab that was open when 
   w.eq('the passphrase in use when it was made', err?.message ?? 'opens it', 'opens it');
 });
 
-gap('sync stays off after a restore when another tab was open', 'found', async (w) => {
+check('sync stays off after a restore when another tab was open', async (w) => {
   const d = await w.ready('first', { sync: true });
   await fill(d);
   await d.syncs();
@@ -835,4 +853,72 @@ check('sync can start from a restored backup, and other devices can link to it',
   same(w, 'the phone has the backup too', b.all(), other.all);
   await openAgain(b, other.recovery);
   same(w, 'and opens with the same recovery key', b.all(), other.all);
+});
+
+// Gmail as the app's own google.js sees it, with one made-up purchase alert. hold(): the next check waits
+// there until the function it returns is called.
+async function gmail(d) {
+  const win = d.frame.contentWindow;
+  const scope = 'https://www.googleapis.com/auth/gmail.readonly';
+  const day = new Date();
+  let held = null;
+  const json = (v) => new Response(JSON.stringify(v));
+  win.fetch = async (url) => {
+    const { host, pathname } = new URL(url);
+    if (host !== 'www.googleapis.com') throw new TypeError('Failed to fetch');
+    const path = pathname.replace('/gmail/v1/users/me', '');
+    if (path === '/labels') {
+      if (held) { held.there(); await held.go; }
+      return json({ labels: [{ id: 'L1', name: 'Bearings' }] });
+    }
+    if (path === '/messages') return json({ messages: [{ id: 'm1' }] });
+    return json({
+      id: 'm1', internalDate: String(Date.now() - 1000), snippet: '',
+      payload: {
+        mimeType: 'text/plain',
+        headers: [{ name: 'From', value: 'My Bank <alerts@mybank.com>' }, { name: 'Authentication-Results', value: 'mx.google.com; dmarc=pass (p=NONE) header.from=mybank.com' }],
+        body: { data: btoa(`Posted charge for $7.25 on ${day.getMonth() + 1}/${day.getDate()} at Corner Grocery, Springfield, IL for your Debit card ending in 1`) },
+      },
+    });
+  };
+  const google = await win.part('google');
+  let state = null;
+  win.open = (href) => { state = new URL(href).searchParams.get('state'); return {}; };
+  const signing = google.signIn([scope]);
+  const page = new win.BroadcastChannel('bearings-google');
+  page.postMessage({ hash: new URLSearchParams({ state, access_token: 'made-up', expires_in: '3600', scope }).toString() });
+  await signing;
+  page.close();
+  return {
+    google,
+    hold() {
+      const h = {};
+      const there = new Promise((r) => { h.there = r; });
+      h.go = new Promise((r) => { h.release = r; });
+      held = h;
+      return { there, release: () => { held = null; h.release(); } };
+    },
+  };
+}
+
+check('a restore while bank alerts are being read: the purchase since the backup is read again', async (w) => {
+  const d = await w.ready('d');
+  await d.store.save('accounts', { id: 'acc', name: 'Checking', kind: 'checking' });
+  const since = new Date(Date.now() - 5 * 86400000).toISOString().slice(0, 10);
+  await d.store.saveSettings({ google: { granted: ['https://www.googleapis.com/auth/gmail.readonly'], alerts: { on: true, accounts: { 'mybank.com': 'acc' }, since } } });
+  const backup = JSON.stringify(await d.store.makeBackup());
+  const { google, hold } = await gmail(d);
+  const bought = () => d.state.transactions.filter((t) => !t.deleted).map((t) => t.amount);
+  await google.syncNow();
+  w.eq('the purchase was read from the email', [google.status().alertProblem ?? null, bought()], [null, [-725]]);
+  const { there, release } = hold();
+  const checking = google.syncNow();
+  await there;
+  await d.store.restoreBackup(d.store.readBackup(backup), { passphrase: PASS });
+  w.eq('the backup is from before it', bought(), []);
+  release();
+  await checking;
+  w.eq('the check that was under way leaves nothing behind', (await d.disk()).rows.sync.filter((r) => r.id === 'gmail'), []);
+  await google.syncNow();
+  w.eq('the next one brings the purchase back', [google.status().alertProblem ?? null, bought()], [null, [-725]]);
 });

@@ -1,6 +1,6 @@
 // Sync: several devices and the server, compared by everything they hold rather than by counts.
 
-import { check, gap, answer, plain, PASS } from './kit.js';
+import { check, gap, answer, wait, plain, PASS, Server } from './kit.js';
 import * as cx from '../js/crypto.js';
 
 const MINUTE = 60000;
@@ -281,7 +281,7 @@ check('different settings changed on two devices both stay, and the same one goe
   }
 });
 
-gap('a setting nobody touched on one device does not undo a change to it on another', 'found', async (w) => {
+check('a setting nobody touched on one device does not undo a change to it on another', async (w) => {
   // Fresh from being set up: no setting has a time of its own yet.
   const a = await first(w, 'a');
   const b = await join(w, a, 'b');
@@ -484,7 +484,8 @@ check('more than five hundred changes at once, with the connection lost partway 
   w.ok('never more than 200 in one go', w.server.asked('push').every((r) => r.body.records.length <= 200));
   between(b, (q) => (q.route === 'pull' && q.n === 1 ? cutOff() : q.go()));
   await b.sync.syncNow();
-  w.eq('b has the first page so far', [b.sync.status().problem, b.state.transactions.length], ['offline', 500]);
+  // 500 to a page, and the first of them is the last one it had already.
+  w.eq('b has the first page so far', [b.sync.status().problem, b.state.transactions.length], ['offline', 499]);
   clear(b);
   await restart(w, b);
   const all = await settle(w, 'all of them', a, b);
@@ -492,6 +493,36 @@ check('more than five hundred changes at once, with the connection lost partway 
 });
 
 /* ---------- The server starting over ---------- */
+
+for (const [name, from] of [["this version's server", '../'], ["the live version's server", '../was/']]) {
+  check(`a lot to fetch over a bad connection goes on where it was cut off, with ${name}`, async (w) => {
+    w.server = await Server.start({ from });
+    const [a, b] = await linkedUp(w, 'a', 'b');
+    const MANY = 2200; // five pages
+    await a.store.saveMany('transactions', Array.from({ length: MANY }, (_, i) => ({ id: `x${i}`, amount: -i })));
+    await a.syncs();
+    await b.store.save('tasks', { id: 'mine', title: 'Made on b' });
+    const all = () => [b.state.transactions.length, w.server.rows().some((r) => r.id === 'mine')];
+    // A phone that's closed after two requests, each time it's opened.
+    let n = 0;
+    b.server = { handle: (route, text) => (++n > 2 ? cutOff() : w.server.handle(route, text)) };
+    const had = [];
+    for (let i = 0; i < 3; i++) {
+      n = 0;
+      await b.sync.syncNow();
+      had.push(b.state.transactions.length);
+      await restart(w, b);
+    }
+    w.ok('each time it gets further', had[0] > 0 && had[1] > had[0] && had[2] > had[1], plain(had));
+    // Every third request lost.
+    n = 0;
+    b.server = { handle: (route, text) => (++n % 3 ? w.server.handle(route, text) : cutOff()) };
+    for (let i = 0; i < 6 && plain(all()) !== plain([MANY, true]); i++) await b.sync.syncNow();
+    w.eq('all of it is here, and what was made here went out', all(), [MANY, true]);
+    clear(b);
+    await settle(w, 'at the end', a, b);
+  });
+}
 
 check('the server erased and set up again from one device: the other joins in, with its own changes', async (w) => {
   const [a, b] = await linkedUp(w, 'a', 'b');
@@ -562,7 +593,22 @@ check('the server put back to an earlier copy gets everything again', async (w) 
   alike(w, 'nothing lost', all, { ...had, tasks: { ...had.tasks, t2: mine } });
 });
 
-gap('after the server is put back to an earlier copy, a change made then reaches the other device', 'found', async (w) => {
+check('a server put back is noticed by a device that comes from version 38, which kept no mark of what it had seen', async (w) => {
+  const [a, b] = await linkedUp(w, 'a', 'b');
+  const earlier = w.server.dump();
+  await a.store.saveMany('tasks', Array.from({ length: 9 }, (_, i) => ({ id: `t${i}`, title: `Task ${i}` })));
+  await settle(w, 'before', a, b);
+  const had = a.all();
+  await a.close();
+  w.server.load(earlier);
+  await a.tamper((rows) => { delete rows.sync.find((r) => r.id === 'state').mark; });
+  await a.open();
+  await letIn(w, a);
+  await a.syncs();
+  alike(w, 'the server has everything again', await onServer(w, a), had);
+});
+
+check('after the server is put back to an earlier copy, a change made then reaches the other device', async (w) => {
   const [a, b] = await linkedUp(w, 'a', 'b');
   const earlier = w.server.dump();
   await a.store.saveMany('tasks', Array.from({ length: 30 }, (_, i) => ({ id: `t${i}`, title: `Task ${i}` })));
@@ -573,6 +619,74 @@ gap('after the server is put back to an earlier copy, a change made then reaches
   await a.store.save('tasks', { ...find(a, 'tasks', 't0'), title: 'Changed after' });
   for (const d of [a, b, a, b]) await d.syncs();
   w.eq('b has the change', find(b, 'tasks', 't0'), find(a, 'tasks', 't0'));
+  await settle(w, 'both the same', a, b);
+  w.server.log.length = 0;
+  for (const d of [a, b, a, b]) await d.syncs();
+  w.eq('and nothing keeps going round', [sent(w).length, w.server.asked('pull').filter((r) => !r.body.since)], [0, []]);
+});
+
+check('a server put back is noticed on the live server too, whichever device comes first', async (w) => {
+  for (const [name, order] of [['the one with changes first', 'abab'], ['the other one first', 'baba']]) {
+    w.server = await Server.start({ from: '../was/' });
+    const [a, b] = await linkedUp(w, `a, ${name}`, `b, ${name}`);
+    const both = { a, b };
+    const earlier = w.server.dump();
+    await a.store.saveMany('tasks', Array.from({ length: 12 }, (_, i) => ({ id: `t${i}`, title: `Task ${i}` })));
+    await settle(w, `${name}: before`, a, b);
+    const had = b.all();
+    w.server.load(earlier);
+    // Only these two know of the tasks now. The one that was changed takes the place in the server's count
+    // that another had.
+    await a.store.save('tasks', { ...find(a, 'tasks', 't3'), title: 'Changed after' });
+    await b.store.save('events', { id: 'e1', title: 'New on b after' });
+    for (const d of order) await both[d].syncs();
+    const now = await settle(w, `${name}: after`, a, b);
+    alike(w, `${name}: nothing lost`, now, { ...had, tasks: { ...had.tasks, t3: find(a, 'tasks', 't3') }, events: { e1: find(b, 'events', 'e1') } });
+    w.eq(`${name}: a device linked now gets all of it`, (await join(w, a, `c, ${name}`)).all(), now);
+  }
+});
+
+check('a server put back to just before a device sent something gets that again, however the device was closed', async (w) => {
+  for (const [name, from] of [['this version', '../'], ['the live one', '../was/']]) {
+    w.server = await Server.start({ from });
+    const [a, b] = await linkedUp(w, `a, ${name}`, `b, ${name}`);
+    await settle(w, `${name}: before`, a, b);
+    let earlier = w.server.dump();
+    await a.store.save('tasks', { id: 't1', title: 'Sent, then the server was put back' });
+    await a.sync.syncNow();
+    w.eq(`${name}: it was sent`, a.sync.status().waiting, 0);
+    a.close();
+    w.server.load(earlier);
+    await a.open();
+    await letIn(w, a);
+    for (const d of [a, b, a, b]) await d.syncs();
+    w.eq(`${name}: the other device gets it`, find(b, 'tasks', 't1')?.title, 'Sent, then the server was put back');
+
+    // The same when another device sent something between this one's look and its sending, and it's closed
+    // right after, before it could look again.
+    await settle(w, `${name}: once more`, a, b);
+    earlier = w.server.dump();
+    await a.store.save('tasks', { id: 't2', title: 'Sent beside another' });
+    await b.store.save('tasks', { id: 't3', title: 'The other' });
+    let pushed = false;
+    between(a, async (q) => {
+      if (pushed) return cutOff();
+      if (q.route !== 'push') return q.go();
+      pushed = true;
+      await b.sync.syncNow();
+      return q.go();
+    });
+    await a.sync.syncNow();
+    clear(a);
+    w.ok(`${name}: it happened`, pushed && w.server.rows().some((r) => r.id === 't2'));
+    a.close();
+    w.server.load(earlier);
+    await a.open();
+    await letIn(w, a);
+    for (const d of [a, b, a, b]) await d.syncs();
+    const all = await settle(w, `${name}: after`, a, b);
+    w.eq(`${name}: both are there`, [all.tasks.t2?.title, all.tasks.t3?.title], ['Sent beside another', 'The other']);
+  }
 });
 
 check('sync turned off and on again catches up with everything both devices did meanwhile', async (w) => {
@@ -650,6 +764,23 @@ check('a damaged record on one device is mended from the server, and the damaged
   w.eq('so the other device has nothing damaged', b.store.damagedKeys(), []);
 });
 
+check('saving many records at once writes the list of what to send once, not once for each', async (w) => {
+  const a = await w.ready('a', { sync: true });
+  await a.syncs();
+  a.net.down = true;
+  const { prototype } = a.frame.contentWindow.IDBObjectStore;
+  const { put } = prototype;
+  let lists = 0;
+  prototype.put = function counted(...args) {
+    if (this.name === 'sync') lists += 1;
+    return put.apply(this, args);
+  };
+  await a.store.saveMany('transactions', Array.from({ length: 2000 }, (_, i) => ({ id: `x${i}`, amount: -100 * i, payee: `Shop ${i}` })));
+  prototype.put = put;
+  w.ok('a few writes at most', lists >= 1 && lists <= 3, lists);
+  w.eq('and all of them are on it', Object.keys((await a.db.get('sync', 'state')).dirty).length, 2000);
+});
+
 check('a damaged copy on the server is not taken over a good one, and shows as damaged where there is no copy', async (w) => {
   const [a, b] = await linkedUp(w, 'a', 'b');
   await a.store.saveMany('tasks', [1, 2].map((n) => ({ id: `t${n}`, title: `Task ${n}` })));
@@ -660,24 +791,23 @@ check('a damaged copy on the server is not taken over a good one, and shows as d
   const broken = w.server.rows().filter((r) => ['t1', 'e1', 'settings'].includes(r.id)).map((r) => ({ s: r.s, id: r.id, iv: r.iv, ct: spoil(r.ct) }));
   w.server.db.putRecords(broken);
   w.server.log.length = 0;
-  await a.syncs();
+  a.net.down = true;
   await b.syncs();
-  w.eq('a keeps its good ones', [a.all(), a.store.damagedKeys()], [had, []]);
   alike(w, 'b keeps its good ones, without the event', b.all(), { ...had, events: {} });
   w.eq('b knows the event is damaged', b.store.damagedKeys(), ['events:e1']);
-  const c = await join(w, a, 'c');
-  await c.syncs();
-  w.eq('a new device has the rest', [c.all().tasks, c.all().categories], [{ t2: had.tasks.t2 }, had.categories]);
-  w.eq('and knows which are damaged', [...c.store.damagedKeys()].sort(), ['events:e1', 'settings:settings', 'tasks:t1']);
   await restart(w, b);
   w.eq('b still knows after reopening', b.store.damagedKeys(), ['events:e1']);
   w.eq('nobody sent a damaged copy on', sent(w).filter((r) => broken.some((x) => x.ct === r.ct)), []);
-  // Saved again where they're good, they're good everywhere.
-  await a.store.save('tasks', { ...find(a, 'tasks', 't1'), title: 'Saved again' });
-  await a.store.save('events', { ...find(a, 'events', 'e1'), title: 'Saved again' });
-  await a.store.saveSettings({ checkIn: 401 });
-  const all = await settle(w, 'saved again', a, b, c);
-  w.eq('mended', [all.tasks.t1.title, all.events.e1.title, all.settings.settings.checkIn], ['Saved again', 'Saved again', 401]);
+  w.eq('b has a good copy of the others, and sent those', sent(w).map((r) => r.id).sort(), ['settings', 't1']);
+  // A device that joins now lacks only the event.
+  const c = await join(w, b, 'c');
+  await c.syncs();
+  w.eq('a new device has the rest, and knows what is damaged', [c.all().tasks, c.store.damagedKeys()], [had.tasks, ['events:e1']]);
+  // The device that has it whole sees what the server holds, and mends it without anyone doing anything.
+  a.net.down = false;
+  const all = await settle(w, 'mended', a, b, c);
+  alike(w, 'mended, as it was', all, had);
+  w.eq('nobody sent a damaged copy on, in the end', sent(w).filter((r) => broken.some((x) => x.ct === r.ct)), []);
 });
 
 check('a record swapped, renamed or put back to an older copy on the server fools no device', async (w) => {
@@ -733,7 +863,7 @@ check('records of a kind this version does not know are left alone, and fetched 
   const at = (await noted(b)).cursor;
   w.server.log.length = 0;
   await restart(w, b);
-  w.eq('the same version does not fetch it all again', w.server.asked('pull').map((r) => r.body.since), [at]);
+  w.eq('the same version does not fetch it all again', w.server.asked('pull').map((r) => r.body.since), [at - 1]); // from the last one it read
   w.eq('the server still has it', { s: 'inventedKind', ...w.server.rows().find((r) => r.id === 'i1') }, { ...row, seq: w.server.rows().find((r) => r.id === 'i1').seq });
 
   // The same device as an older version would have left it: without the kind it passed over.
@@ -826,7 +956,52 @@ check('two tabs of one device and another device end the same', async (w) => {
   alike(w, 'the same after one closes and the other reopens', await settle(w, 'reopened', a, b), all);
 });
 
-gap('changes made offline in two tabs both go out after closing them', 'found', async (w) => {
+check('two tabs that come back online together send each change once, and nothing is fetched again', async (w) => {
+  const [a, b] = await linkedUp(w, 'a', 'b');
+  const tab = await a.tab('second tab');
+  await letIn(w, tab);
+  await quiet(tab);
+  let slow = 0;
+  w.server.fault = async (route, body, go) => {
+    await wait((slow += 7) % 20);
+    const res = await go();
+    await wait((slow += 7) % 20);
+    return res;
+  };
+  w.server.log.length = 0;
+  const ids = [];
+  for (let i = 0; i < 6; i++) {
+    a.net.down = true;
+    ids.push(`p${i}`, `q${i}`);
+    await a.store.saveMany('tasks', [{ id: `p${i}`, title: 'One' }, { id: `q${i}`, title: 'Another' }]);
+    await soon(() => tab.state.tasks.length === ids.length);
+    a.net.down = false;
+    await Promise.all([a.syncs(), tab.syncs()]);
+  }
+  const sent = w.server.asked('push').flatMap((r) => r.body.records.map((x) => x.id));
+  w.eq('each went out once', sent.sort(), ids.sort());
+  w.eq('nothing was fetched from the start', w.server.asked('pull').filter((r) => !r.body.since).length, 0);
+  w.server.fault = null;
+  await settle(w, 'at the end', a, tab, b);
+
+  // The other tab has gone to sleep in the middle of a sync, and never finishes.
+  let asleep = null;
+  tab.server = { handle: () => new Promise((resolve) => { asleep = resolve; }) };
+  const held = tab.sync.syncNow();
+  await soon(() => asleep);
+  await a.store.save('tasks', { id: 'late', title: 'Made meanwhile' });
+  const waits = a.sync.syncNow();
+  await soon(() => a.frame.contentWindow.waitingTimers().includes(10000));
+  a.fire(10000);
+  await waits;
+  w.ok('this one goes ahead after a while', w.server.rows().some((r) => r.id === 'late'));
+  asleep(answer(500, {}));
+  await held;
+  clear(tab);
+  await settle(w, 'once it is awake', a, tab, b);
+});
+
+check('changes made offline in two tabs both go out after closing them', async (w) => {
   const [a, b] = await linkedUp(w, 'a', 'b');
   const tab = await a.tab('second tab');
   await letIn(w, tab);
@@ -845,7 +1020,7 @@ gap('changes made offline in two tabs both go out after closing them', 'found', 
   w.eq('so does the other device', Object.keys(b.all().tasks).sort(), ['t1', 't2']);
 });
 
-gap('a change waiting in one tab is not replaced by an older one another tab fetches', 'found', async (w) => {
+check('a change waiting in one tab is not replaced by an older one another tab fetches', async (w) => {
   const [a, b] = await linkedUp(w, 'a', 'b');
   await a.store.save('tasks', { id: 't1', title: 'As it was' });
   await settle(w, 'before', a, b);
@@ -864,7 +1039,7 @@ gap('a change waiting in one tab is not replaced by an older one another tab fet
   w.eq('and on the other device', find(b, 'tasks', 't1'), last);
 });
 
-gap('a setting changed in one tab reaches the other tab that is open', 'found', async (w) => {
+check('a setting changed in one tab reaches the other tab that is open', async (w) => {
   const [a] = await linkedUp(w, 'a');
   const tab = await a.tab('second tab');
   await letIn(w, tab);
@@ -874,7 +1049,7 @@ gap('a setting changed in one tab reaches the other tab that is open', 'found', 
   w.eq('the first tab has it', a.state.settings.lockAfter, 9);
 });
 
-gap('different settings changed in two tabs before either is sent both stay', 'found', async (w) => {
+check('different settings changed in two tabs before either is sent both stay', async (w) => {
   const [a, b] = await linkedUp(w, 'a', 'b');
   const tab = await a.tab('second tab');
   await letIn(w, tab);
@@ -885,7 +1060,160 @@ gap('different settings changed in two tabs before either is sent both stay', 'f
   w.eq('both, in both tabs and on the other device', [a, tab, b].map((d) => [d.state.settings.checkIn, d.state.settings.lockAfter]), [[311, 9], [311, 9], [311, 9]]);
 });
 
-gap('a change saved just before the app is killed goes out once it is opened again', 'found', async (w) => {
+check('tabs show what another one saved right away, and tell each other only which records changed', async (w) => {
+  const d = await w.ready('d');
+  const tab = await d.tab('second tab');
+  await tab.unlock();
+  const { BroadcastChannel } = d.frame.contentWindow;
+  const said = [];
+  const post = BroadcastChannel.prototype.postMessage;
+  BroadcastChannel.prototype.postMessage = function noted(m) {
+    said.push(copy(m));
+    return post.call(this, m);
+  };
+  const shows = async (name) => {
+    await soon(() => plain(tab.all()) === plain(d.all()));
+    alike(w, name, tab.all(), d.all());
+  };
+  await d.store.save('tasks', { id: 't1', title: 'Water the marigolds' });
+  await shows('a new one');
+  await d.store.save('tasks', { ...find(d, 'tasks', 't1'), title: 'Water the turnips' });
+  await shows('a change');
+  await d.store.remove('tasks', 't1');
+  await shows('one deleted');
+  await d.store.saveSettings({ lockAfter: 9 });
+  await shows('a setting');
+  await d.store.saveMany('events', [1, 2, 3].map((n) => ({ id: `e${n}`, title: `Lantern ${n}` })));
+  await shows('several at once');
+  w.eq('what was said', said.map((m) => m.keys), [['tasks:t1'], ['tasks:t1'], ['tasks:t1'], ['settings:settings'], ['events:e1', 'events:e2', 'events:e3']]);
+  w.ok('nothing that was typed was said', !/marigolds|turnips|Lantern/.test(JSON.stringify(said)));
+});
+
+check('a tab that was asleep takes in what it missed when it is looked at again', async (w) => {
+  const d = await w.ready('d');
+  await d.store.saveMany('tasks', [1, 2].map((n) => ({ id: `t${n}`, title: `Task ${n}` })));
+  await d.store.saveSettings({ checkIn: 360, lockAfter: 15 });
+  const tab = await d.tab('second tab');
+  await tab.unlock();
+  // What the first tab says isn't heard.
+  d.frame.contentWindow.BroadcastChannel.prototype.postMessage = () => {};
+  await d.store.save('tasks', { ...find(d, 'tasks', 't1'), title: 'Changed' });
+  await d.store.save('events', { id: 'e1', title: 'New' });
+  await d.store.saveSettings({ checkIn: 311 });
+  // Its own newer change to another setting has to stay.
+  await tab.store.saveSettings({ lockAfter: 9 });
+  await wait(50);
+  w.eq('it missed that', [find(tab, 'tasks', 't1').title, tab.state.events.length], ['Task 1', 0]);
+  const doc = tab.frame.contentWindow.document;
+  Object.defineProperty(doc, 'visibilityState', { value: 'visible', configurable: true });
+  doc.dispatchEvent(new (tab.frame.contentWindow.Event)('visibilitychange'));
+  await soon(() => tab.state.events.length);
+  w.eq('now it has it', [find(tab, 'tasks', 't1').title, tab.state.events.map((e) => e.title), tab.state.settings.checkIn, tab.state.settings.lockAfter], ['Changed', ['New'], 311, 9]);
+});
+
+check('two tabs changing the same record: the later change stays, on the disk and in both', async (w) => {
+  const d = await w.ready('d');
+  await d.store.save('tasks', { id: 't1', title: 'As it was' });
+  const tab = await d.tab('second tab');
+  await tab.unlock();
+  for (const one of [d, tab]) one.frame.contentWindow.BroadcastChannel.prototype.postMessage = () => {};
+  // The first tab hasn't heard of the later change, and the clock was put back since.
+  d.clock.off = MINUTE;
+  await tab.store.save('tasks', { ...find(tab, 'tasks', 't1'), title: 'The later one' });
+  d.clock.off = 0;
+  await d.store.save('tasks', { ...find(d, 'tasks', 't1'), title: 'The earlier one' });
+  w.eq('in the tab that was too late', find(d, 'tasks', 't1').title, 'The later one');
+  await d.store.save('tasks', { ...find(d, 'tasks', 't1'), title: 'After seeing it' });
+  tab.close();
+  await d.reopen();
+  await d.unlock();
+  w.eq('on the disk', find(d, 'tasks', 't1').title, 'After seeing it');
+});
+
+check('what one tab fetches while another is being unlocked shows in that one too, and is not undone from there', async (w) => {
+  const [a, b] = await linkedUp(w, 'a', 'b');
+  await a.store.saveMany('tasks', [1, 2].map((n) => ({ id: `t${n}`, title: `Task ${n}`, minutes: 5 })));
+  await settle(w, 'before', a, b);
+  await b.store.save('tasks', { ...find(b, 'tasks', 't1'), title: 'Changed on b' });
+  await b.syncs();
+  // Each sync fetches the last record once more, so that one would come anyway. The first one is not the last.
+  await b.store.save('tasks', { ...find(b, 'tasks', 't2'), title: 'Changed too' });
+  await b.syncs();
+  const tab = await a.tab('second tab');
+  // It has read the disk, and is still opening the records, when the first tab fetches the change.
+  const page = tab.frame.contentWindow;
+  const { getAll } = page.IDBObjectStore.prototype;
+  const { decrypt } = page.SubtleCrypto.prototype;
+  let meanwhile = null;
+  page.IDBObjectStore.prototype.getAll = function read(...x) {
+    const req = getAll.apply(this, x);
+    if (this.name === 'tasks') req.addEventListener('success', () => { meanwhile ||= a.syncs().then(() => wait(300)); }); // and hears of it
+    return req;
+  };
+  page.SubtleCrypto.prototype.decrypt = async function later(...x) {
+    await meanwhile;
+    return decrypt.apply(this, x);
+  };
+  await letIn(w, tab);
+  page.IDBObjectStore.prototype.getAll = getAll;
+  page.SubtleCrypto.prototype.decrypt = decrypt;
+  w.eq('the first tab fetched it meanwhile', [!!meanwhile, find(a, 'tasks', 't1').title], [true, 'Changed on b']);
+  await soon(() => find(tab, 'tasks', 't1').title === 'Changed on b');
+  w.eq('the tab that was being unlocked has it', find(tab, 'tasks', 't1').title, 'Changed on b');
+  await tab.store.save('tasks', { ...find(tab, 'tasks', 't1'), minutes: 25 });
+  for (const d of [tab, a, b]) await d.syncs();
+  w.eq('and touching it there keeps it, on every device', [a, b, tab].map((d) => [find(d, 'tasks', 't1').title, find(d, 'tasks', 't1').minutes]), Array(3).fill(['Changed on b', 25]));
+});
+
+check('a save that is still waiting its turn shows after locking and unlocking', async (w) => {
+  const a = await w.ready('a');
+  const subtle = a.frame.contentWindow.SubtleCrypto.prototype;
+  const { encrypt } = subtle;
+  let go;
+  const held = new Promise((resolve) => { go = resolve; });
+  subtle.encrypt = async function later(...x) {
+    await held;
+    return encrypt.apply(this, x);
+  };
+  const saving = a.store.saveMany('tasks', Array.from({ length: 20 }, (_, i) => ({ id: `t${i}`, title: `Task ${i}` })));
+  a.store.lock();
+  const opening = a.store.unlockWithRecovery(a.recovery);
+  await wait(300);
+  subtle.encrypt = encrypt;
+  go();
+  await Promise.all([saving, opening]);
+  w.eq('all of them are there', a.state.tasks.length, 20);
+  await a.store.save('tasks', { ...find(a, 'tasks', 't0'), title: 'Changed after' });
+  await a.reopen();
+  await a.store.unlockWithRecovery(a.recovery);
+  w.eq('and on the disk', [a.state.tasks.length, find(a, 'tasks', 't0').title], [20, 'Changed after']);
+});
+
+check('a change made in one tab while another is sending stays on the list', async (w) => {
+  const [a, b] = await linkedUp(w, 'a', 'b');
+  const tab = await a.tab('second tab');
+  await letIn(w, tab);
+  await quiet(tab);
+  await a.store.save('tasks', { id: 't1', title: 'First' });
+  let once = true;
+  w.server.fault = async (route, body, go) => {
+    const res = await go();
+    if (route === 'push' && once) {
+      once = false;
+      await tab.store.save('tasks', { ...find(a, 'tasks', 't1'), title: 'Changed in the other tab meanwhile' });
+      await tab.store.save('tasks', { id: 't2', title: 'New in the other tab' });
+    }
+    return res;
+  };
+  await a.sync.syncNow();
+  w.server.fault = null;
+  w.eq('both are still to be sent', Object.keys((await a.db.get('sync', 'state')).dirty).sort(), ['tasks:t1', 'tasks:t2']);
+  tab.close();
+  await settle(w, 'after', a, b);
+  w.eq('they arrive', b.state.tasks.map((t) => t.title).sort(), ['Changed in the other tab meanwhile', 'New in the other tab']);
+});
+
+check('a change saved just before the app is killed goes out once it is opened again', async (w) => {
   const [a, b] = await linkedUp(w, 'a', 'b');
   // The record is written first and the note that it still has to be sent after it. Here the app ends in between.
   const { IDBObjectStore } = a.frame.contentWindow;
@@ -908,15 +1236,28 @@ gap('a change saved just before the app is killed goes out once it is opened aga
 
 /* ---------- Going by itself ---------- */
 
+// The browser says something happened, or Bearings goes on or off the screen.
+const happens = (d, name, on = d.frame.contentWindow) => on.dispatchEvent(new (d.frame.contentWindow.Event)(name));
+const show = (d, how) => {
+  const doc = d.frame.contentWindow.document;
+  Object.defineProperty(doc, 'visibilityState', { value: how, configurable: true });
+  happens(d, 'visibilitychange', doc);
+};
+
+// Waits until this is so, for what a device does without anyone holding on to it. Gives up after ten seconds.
+async function soon(look) {
+  for (let i = 0; i < 1000; i++) {
+    if (await look()) return true;
+    await wait(10);
+  }
+  return false;
+}
+
 check('changes go out and come in by themselves: soon after saving, every half minute, back online, and on leaving', async (w) => {
   const [a, b] = await linkedUp(w, 'a', 'b');
-  const happens = (d, name, on = d.frame.contentWindow) => on.dispatchEvent(new (d.frame.contentWindow.Event)(name));
-  const show = (d, how) => {
-    const doc = d.frame.contentWindow.document;
-    Object.defineProperty(doc, 'visibilityState', { value: how, configurable: true });
-    happens(d, 'visibilitychange', doc);
-  };
   const titles = (d) => d.state.tasks.map((t) => t.title);
+  let drawn = []; // what b had the last time its screen was told to draw again
+  b.store.subscribe(() => { drawn = titles(b); });
   show(a, 'visible');
   show(b, 'visible');
   await quiet(a);
@@ -928,7 +1269,7 @@ check('changes go out and come in by themselves: soon after saving, every half m
   w.eq('sent soon after saving', a.sync.status().waiting, 0);
   b.fire(30000);
   await quiet(b);
-  w.eq('fetched by the look every half minute', titles(b), ['One']);
+  w.eq('fetched by the look every half minute, and on the screen', [titles(b), drawn], [['One'], ['One']]);
 
   a.net.down = true;
   await a.store.save('tasks', { id: 't1', title: 'Two' });
@@ -959,6 +1300,106 @@ check('changes go out and come in by themselves: soon after saving, every half m
   await quiet(b);
   w.eq('fetched on unlocking', titles(b), ['Three']);
   await same(w, 'at the end', a, b);
+});
+
+check('what Settings says about sync is true: offline, with a server in trouble, and while new keys wait', async (w) => {
+  const [a, b] = await linkedUp(w, 'a', 'b');
+  show(a, 'visible');
+  await quiet(a);
+  await b.syncs();
+  const says = (name, words) => w.ok(`${name}: it says so`, words.test(a.sync.describe()), a.sync.describe());
+  says('all well', /^On\. Last synced at [^.]+\.$/);
+  a.net.down = true;
+  await a.store.save('tasks', { id: 't1', title: 'One' });
+  await a.syncs();
+  says('offline', /couldn't be reached at [^.]+\. 1 change is waiting to go out\. Bearings keeps trying\.$/);
+  a.net.down = false;
+  await a.store.save('tasks', { id: 't2', title: 'Two' });
+  w.server.fault = () => answer(500, { error: 'server' });
+  await a.syncs();
+  says('a server in trouble', /the sync server had a problem at [^.]+\. 2 changes are waiting to go out\. Bearings keeps trying\.$/);
+
+  // Only the part that takes new keys is in trouble: the records go, and it doesn't say all is done.
+  w.server.fault = (route, body, go) => (route.startsWith('keys/') ? answer(500, { error: 'server' }) : go());
+  await a.store.resetPassphrase('another invented passphrase');
+  await a.syncs();
+  w.eq('the records still go out', [a.sync.status().problem, a.sync.status().waiting, w.server.rows().filter((r) => r.s === 'tasks').length], [null, 0, 2]);
+  says('new keys that are waiting', /^On\. Last synced at [^.]+\. Your new passphrase or recovery key hasn't reached your other devices yet\.$/);
+  w.server.fault = null;
+  show(a, 'hidden');
+  await quiet(a);
+  w.eq('with nothing else to send, they go when the app is left', [a.sync.status().keysWaiting, w.server.asked('keys/put').at(-1).status], [false, 200]);
+  says('all well again', /^On\. Last synced at [^.]+\.$/);
+  await b.sync.syncNow();
+  w.ok('the other device has them', b.store.keyNews()?.pass > 0);
+  w.eq('and does not say they still have to go out from there', b.sync.status().keysWaiting, false);
+});
+
+check('what could not be saved here is not called synced, and comes again', async (w) => {
+  const [a, b] = await linkedUp(w, 'a', 'b');
+  await b.syncs();
+  const before = b.sync.status().lastOk;
+  b.clock.off += MINUTE;
+  await a.store.save('tasks', { id: 't1', title: 'No room for this' });
+  await a.syncs();
+  const P = b.frame.contentWindow.IDBObjectStore.prototype;
+  const { put } = P;
+  P.put = function full(...x) {
+    const req = put.apply(this, x);
+    if (this.name === 'tasks') {
+      P.put = put;
+      this.transaction.abort();
+    }
+    return req;
+  };
+  await b.sync.syncNow();
+  w.eq('it is not here', b.state.tasks, []);
+  w.eq('and that is not called synced', [b.sync.status().lastOk, b.sync.status().problem !== null], [before, true]);
+  w.ok('nor blamed on the server', /^On, but something on this device stopped it at [^.]+\. It may be out of space\. Bearings keeps trying\.$/.test(b.sync.describe()), b.sync.describe());
+  await settle(w, 'the next time', a, b);
+});
+
+check('erasing the copy on the server is only called done when it is', async (w) => {
+  const [a, b] = await linkedUp(w, 'a', 'b');
+  await a.store.save('tasks', { id: 't1', title: 'Still on the server' });
+  await a.syncs();
+  await b.syncs();
+  const had = w.server.rows();
+  w.server.fault = (route, body, go) => (route === 'reset' ? answer(500, { error: 'server' }) : go());
+  await w.refuses('a server in trouble', a.sync.turnOff({ erase: true }), "didn't accept that");
+  w.server.fault = null;
+  a.net.down = true;
+  await w.refuses('offline', a.sync.turnOff({ erase: true }), "couldn't reach the sync server");
+  a.net.down = false;
+  w.eq('sync is still on, and the copy is there', [a.sync.status().on, w.server.rows()], [true, had]);
+  await a.sync.turnOff({ erase: true });
+  w.eq('then it is off and gone', [a.sync.status().on, w.server.rows()], [false, []]);
+  await b.syncs();
+  w.eq('the other device stops, and keeps what it has', [b.sync.status().problem, b.state.tasks.length], ['erased', 1]);
+});
+
+check('a setting that another device sent over ours by a hair goes out again', async (w) => {
+  const [a, b] = await linkedUp(w, 'a', 'b');
+  await b.syncs();
+  await b.store.saveSettings({ checkIn: 400 });
+  let once = false;
+  between(b, async (q) => {
+    if (q.route === 'push' && !once) {
+      once = true; // b has fetched already, so what it sends doesn't have this one in it
+      await a.store.saveSettings({ lockAfter: 33 });
+      await a.syncs();
+    }
+    return q.go();
+  });
+  await b.syncs();
+  clear(b);
+  // Something else goes after it, or this would be the last thing the server got, which is always looked at twice.
+  await b.store.save('tasks', { id: 't1', title: 'After it' });
+  await b.syncs();
+  w.ok('it happened', once);
+  const { settings } = (await quick(w, 'afterwards', a, b)).settings;
+  w.eq('both changes are there', [settings.checkIn, settings.lockAfter], [400, 33]);
+  await settle(w, 'at the end', a, b);
 });
 
 /* ---------- The passphrase and recovery key on every device ---------- */
@@ -1069,6 +1510,121 @@ check('two devices sending new keys at the same moment both get through', async 
   await same(w, 'after', a, b);
 });
 
+check('a passphrase changed again while the last one is on its way still goes out', async (w) => {
+  const [a, b] = await linkedUp(w, 'a', 'b');
+  await b.syncs();
+  await a.store.resetPassphrase(NEW);
+  let once = false;
+  between(a, async (q) => {
+    const res = await q.go();
+    if (q.route === 'keys/put' && !once) {
+      once = true;
+      await a.store.resetPassphrase(NEWER);
+    }
+    return res;
+  });
+  await a.sync.syncNow();
+  clear(a);
+  w.ok('it happened', once);
+  w.eq('it says one is still waiting', a.sync.status().keysWaiting, true);
+  await a.sync.syncNow();
+  await b.syncs();
+  await sameKeys(w, 'afterwards', a, b);
+  b.store.lock();
+  await b.unlock(NEWER);
+  await settle(w, 'at the end', a, b);
+});
+
+check('a locked device looks for a new passphrase by itself: back online, on screen again, on starting and on locking', async (w) => {
+  const [a, b] = await linkedUp(w, 'a', 'b');
+  await b.syncs();
+  show(b, 'hidden');
+  const looks = {
+    'back online': () => happens(b, 'online'),
+    'on screen again': () => show(b, 'visible'),
+    'on starting': () => b.reopen(),
+    'on locking': () => b.store.lock(),
+  };
+  let n = 0;
+  for (const [when, act] of Object.entries(looks)) {
+    if (when === 'on locking') {
+      await letIn(w, b);
+      await quiet(b);
+    } else b.store.lock();
+    await b.sync.lookForKeys(); // the one that locking starts, so it can't be what finds the next
+    await a.store.resetPassphrase(`${NEW} ${++n}`);
+    await a.syncs();
+    const want = plain(await keysOf(a));
+    await act();
+    w.ok(`${when}: it has the new one`, await soon(async () => plain(await keysOf(b)) === want), 'it kept the old one');
+    // A locked device can say who it is only for this, and has nothing left to ask for more with.
+    const asked = w.server.asked('notify/key').length;
+    await w.refuses(`${when}: nothing else is asked of the server`, b.sync.serverCall('notify/key', {}), 'Bearings is locked');
+    w.eq(`${when}: nor sent`, w.server.asked('notify/key').length, asked);
+  }
+  await b.unlock(`${NEW} ${n}`);
+  await settle(w, 'at the end', a, b);
+});
+
+check('a server that never answers holds up no lock screen, and is asked again', async (w) => {
+  const [a, b] = await linkedUp(w, 'a', 'b');
+  await b.syncs();
+  b.store.lock();
+  await b.sync.lookForKeys();
+  w.eq('it was reached, so nothing can have been missed', b.sync.mayBeBehind(), false);
+  b.net.down = true;
+  await b.sync.lookForKeys();
+  w.eq('offline, something may have been', b.sync.mayBeBehind(), true);
+  b.net.down = false;
+  await a.store.resetPassphrase(NEW);
+  await a.syncs();
+
+  const page = b.frame.contentWindow;
+  const { fetch } = page;
+  let [asked, limit, giveUp] = [false, null, () => {}];
+  page.AbortSignal.timeout = (ms) => {
+    const c = new page.AbortController();
+    limit = ms;
+    giveUp = () => c.abort();
+    return c.signal;
+  };
+  page.fetch = (url, o) => new Promise((_, no) => {
+    asked = true;
+    o.signal?.addEventListener('abort', () => no(new TypeError('Aborted')));
+  });
+  const went = (work) => Promise.race([work.then(() => 'went on'), wait(3000).then(() => 'stuck')]);
+  const look = b.sync.lookForKeys({ wait: 1500 });
+  b.fire(1500);
+  w.eq('the lock screen goes on after the time it was given', await went(look), 'went on');
+  w.ok('the server was asked', await soon(() => asked), 'it was not');
+  w.ok('for ten seconds at most', limit > 0 && limit <= 10000, String(limit));
+  giveUp();
+  page.fetch = fetch;
+  await went(b.sync.lookForKeys());
+  await went(b.sync.lookForKeys());
+  await sameKeys(w, 'once it answers again', a, b);
+});
+
+check('a key box that belongs to another Bearings is never looked into', async (w) => {
+  const [a, b] = await linkedUp(w, 'a', 'b');
+  await b.syncs();
+  // As when a tab on an older version writes its own notes back after a restore in another: what's in that
+  // box would be keys to other data, and this device could never be opened again.
+  await b.db.get('sync', 'state');
+  b.close();
+  await a.store.resetPassphrase(NEW);
+  await a.syncs();
+  await b.tamper((rows) => { rows.sync.find((r) => r.id === 'state').boxFor -= 1; });
+  await b.open();
+  w.server.log.length = 0;
+  await b.sync.lookForKeys();
+  w.eq('it is not asked for', w.server.asked('keys/get').length, 0);
+  w.eq('and says it may have missed something', b.sync.mayBeBehind(), true);
+  await b.unlock(PASS);
+  await settle(w, 'open again', a, b);
+  await sameKeys(w, 'open again', a, b);
+});
+
 check('a damaged key box locks nobody out, and the next new passphrase still gets through', async (w) => {
   const [a, b] = await linkedUp(w, 'a', 'b');
   await b.syncs();
@@ -1091,7 +1647,36 @@ check('a damaged key box locks nobody out, and the next new passphrase still get
   await settle(w, 'after a new passphrase', a, b);
 });
 
-gap('a key box written in a way this version does not know is left as it is', 'step 3', async (w) => {
+check('a locked device notes a key box it cannot read, and forgets that once it can', async (w) => {
+  const [a, b] = await linkedUp(w, 'a', 'b');
+  await b.syncs();
+  const secret = await cx.keyBoxSecret(w.key);
+  const readable = w.server.db.getMeta('keys');
+  const box = JSON.parse(readable);
+  w.server.db.setMeta('keys', JSON.stringify({ ...box, ...(await cx.sealKeyBox(secret, { version: 1, pass: { at: Date.now(), kdf: { name: 'Another-way', salt: 'AAAA', rounds: 600000 }, byPass: { iv: 'AAAA', key: 'AAAA' } } })), at: box.at + 1 }));
+  b.store.lock();
+  await b.sync.lookForKeys();
+  w.eq('the lock screen can say so', [b.sync.status().keysNewer, b.sync.mayBeBehind()], [true, false]);
+  await b.unlock(PASS);
+  await quiet(b);
+
+  // As left by a version that knew fewer ways than this one, which can read what's there now.
+  await b.db.get('sync', 'state');
+  b.close();
+  const now = JSON.parse(w.server.db.getMeta('keys'));
+  w.server.db.setMeta('keys', JSON.stringify({ ...JSON.parse(readable), at: now.at }));
+  await b.tamper((rows) => { rows.sync.find((r) => r.id === 'state').keysNewer = `${now.at} for 1`; });
+  await b.open();
+  w.eq('after the update it does not say so any more', b.sync.status().keysNewer, false);
+  await b.sync.lookForKeys();
+  w.eq('nor on the disk, once it has looked', (await b.db.get('sync', 'state')).keysNewer, null);
+  await b.unlock(PASS);
+  await b.store.changePassphrase(PASS, NEW);
+  for (const d of [b, a]) await d.syncs();
+  await sameKeys(w, 'a passphrase changed here goes out again', b, a);
+});
+
+check('a key box written in a way this version does not know is left as it is', async (w) => {
   const [a, b] = await linkedUp(w, 'a', 'b');
   await b.syncs();
   const secret = await cx.keyBoxSecret(w.key);
@@ -1101,11 +1686,23 @@ gap('a key box written in a way this version does not know is left as it is', 's
   await a.syncs();
   await b.syncs();
   w.eq("the newer version's box is still there", w.server.db.getMeta('keys'), newer);
+  w.ok('Settings says what to do', a.sync.describe().includes('A newer Bearings changed your passphrase or recovery key'), a.sync.describe());
+  // A change made here can't replace it either, or an old passphrase could take the place of a new one.
+  await a.store.changePassphrase(PASS, NEW);
+  await a.syncs();
+  b.store.lock();
+  await b.sync.lookForKeys();
+  w.eq('nor after a change here', w.server.db.getMeta('keys'), newer);
+  await b.store.unlockWithRecovery(w.recovery);
+  await a.store.save('tasks', { id: 't1', title: 'Records still go' });
+  await a.syncs();
+  await b.syncs();
+  w.eq('the records are the same on both', b.all(), a.all());
 });
 
 /* ---------- Records the server won't take ---------- */
 
-gap('one record the server refuses does not stop the others from going out', 'step 3', async (w) => {
+check('one record the server refuses does not stop the others from going out', async (w) => {
   const [a, b] = await linkedUp(w, 'a', 'b');
   await a.store.save('tasks', { id: 'huge', title: 'Too long for the server', notes: 'x'.repeat(800000) });
   await a.store.save('tasks', { id: 't1', title: 'An ordinary one' });
@@ -1115,9 +1712,43 @@ gap('one record the server refuses does not stop the others from going out', 'st
   await b.syncs();
   w.eq('the huge one is still here', find(a, 'tasks', 'huge').notes.length, 800000);
   w.eq('the ordinary ones reached the other device', ['t1', 't2'].map((id) => find(b, 'tasks', id)?.title), ['An ordinary one', 'One made later']);
+  const s = a.sync.status();
+  w.eq('it says so, and that all else is well', [s.problem, s.waiting, s.refused], [null, 0, ['tasks:huge']]);
+  w.ok('in plain words', a.sync.describe().endsWith("1 task couldn't be sent to your other devices. It may be too long. Shorten it, and Bearings tries again."), a.sync.describe());
+  // The same one isn't tried every half minute, but it is after an hour.
+  w.server.log.length = 0;
+  await a.syncs();
+  await restart(w, a);
+  w.eq('not tried again and again', w.server.asked('push').length, 0);
+  a.clock.off = 61 * MINUTE;
+  await a.syncs();
+  w.eq('tried again an hour later', w.server.asked('push').map((r) => r.body.records.map((x) => x.id)), [['huge']]);
+  // Others that go with it, and a new passphrase.
+  await a.store.saveMany('events', Array.from({ length: 30 }, (_, i) => ({ id: `e${i}`, title: `Event ${i}` })));
+  await a.store.save('tasks', { ...find(a, 'tasks', 'huge'), title: 'Still too long' });
+  await a.store.changePassphrase(PASS, 'another invented test phrase');
+  await a.syncs();
+  w.eq('the new passphrase went out', a.sync.status().keysWaiting, false);
+  await b.syncs();
+  w.eq('and so did the rest', b.state.events.length, 30);
+  await a.store.save('tasks', { id: 'huge', title: 'Shorter now', notes: '' });
+  const all = await settle(w, 'once it is shorter', a, b);
+  w.eq('it arrives', [all.tasks.huge.title, a.sync.status().refused], ['Shorter now', []]);
 });
 
-gap('long records that are too much for one request go out in several', 'found', async (w) => {
+check('a server that refuses everything is said to have a problem, and nothing is given up on', async (w) => {
+  const [a, b] = await linkedUp(w, 'a', 'b');
+  w.server.fault = (route, body, go) => (route === 'push' ? answer(400, { error: 'bad-records' }) : go());
+  await a.store.saveMany('tasks', Array.from({ length: 60 }, (_, i) => ({ id: `t${i}`, title: `Task ${i}` })));
+  await a.sync.syncNow();
+  w.eq('it says so', a.sync.status().problem, 'server');
+  w.ok('without asking for ever', w.server.asked('push').length < 60, w.server.asked('push').length);
+  w.server.fault = null;
+  const all = await settle(w, 'after', a, b);
+  w.eq('all of it arrives', Object.keys(all.tasks).length, 60);
+});
+
+check('long records that are too much for one request go out in several', async (w) => {
   const [a, b] = await linkedUp(w, 'a', 'b');
   // Each is well within what the server takes, but all of them together are not.
   await a.store.saveMany('life', Array.from({ length: 30 }, (_, i) => ({ id: `l${i}`, text: `${i} ${'x'.repeat(300000)}` })));
@@ -1277,3 +1908,99 @@ for (const seed of [11, 38, 1224]) {
     if (w.results.some((x) => !x.ok)) w.add(`seed ${seed}: the steps, for finding out why`, false, steps.slice(-40).join(' / '), '');
   });
 }
+
+/* ---------- A tab that's still on the version that's live ---------- */
+
+async function liveTab(w, d) {
+  d.app = '../was/';
+  const old = await d.tab('live version');
+  d.app = '../';
+  await letIn(w, old);
+  await quiet(old);
+  return old;
+}
+const online = (d) => d.frame.contentWindow.dispatchEvent(new (d.frame.contentWindow.Event)('online'));
+
+for (const kind of ['a task', 'a setting']) {
+  check(`${kind} changed twice, the second time offline, with a tab on the live version behind it`, async (w) => {
+    const [a, b] = await linkedUp(w, 'a', 'b');
+    const N = 8;
+    await a.store.saveMany('tasks', Array.from({ length: N }, (_, i) => ({ id: `t${i}`, title: 'As it was' })));
+    await a.syncs();
+    const old = await liveTab(w, a);
+    await old.syncs();
+    await a.syncs();
+    const get = (d, i) => (kind === 'a task' ? find(d, 'tasks', `t${i}`).title : d.state.settings.checkIn);
+    const want = (i, n) => (kind === 'a task' ? `Change ${n}` : 400 + i * 2 + n);
+    const set = (i, n) => (kind === 'a task' ? a.store.save('tasks', { ...find(a, 'tasks', `t${i}`), title: want(i, n) }) : a.store.saveSettings({ checkIn: want(i, n) }));
+    const { below } = dice(77);
+    w.server.fault = async (route, body, go) => { await wait(10 + below(30)); const res = await go(); await wait(10 + below(30)); return res; };
+    const lost = [];
+    for (let i = 0; i < N; i++) {
+      await set(i, 1);
+      a.fire(1500);
+      await quiet(a);
+      a.net.down = true;
+      await set(i, 2);
+      a.net.down = false;
+      online(a); // the browser tells both tabs at once
+      online(old);
+      await quiet(a);
+      await quiet(old);
+      await a.syncs();
+      await b.syncs();
+      if (get(a, i) !== want(i, 2) || get(b, i) !== want(i, 2)) lost.push(i);
+    }
+    w.server.fault = null;
+    w.eq('rounds where the second change is gone', lost, []);
+  });
+
+  check(`${kind} changed here after another device did, and a tab on the live version comes back online with this one`, async (w) => {
+    const [a, b] = await linkedUp(w, 'a', 'b');
+    await a.store.save('tasks', { id: 't1', title: 'As it was' });
+    await a.syncs();
+    await b.syncs();
+    const old = await liveTab(w, a);
+    await old.syncs();
+    await a.syncs();
+    await b.store.save('tasks', { ...find(b, 'tasks', 't1'), title: 'Earlier, on b' });
+    await b.store.saveSettings({ lockAfter: 33 });
+    await b.syncs();
+    a.net.down = true;
+    a.clock.off = MINUTE;
+    if (kind === 'a task') await a.store.save('tasks', { ...find(a, 'tasks', 't1'), title: 'Later, here' });
+    else await a.store.saveSettings({ checkIn: 300 });
+    a.net.down = false;
+    between(a, async ({ go }) => { const res = await go(); await wait(150); return res; }); // the other tab is faster
+    online(a);
+    online(old);
+    await quiet(a);
+    await quiet(old);
+    clear(a);
+    for (const d of [a, old, b, a, b]) await d.syncs();
+    if (kind === 'a task') w.eq('the later change stays, here and there', [a, b].map((d) => find(d, 'tasks', 't1').title), ['Later, here', 'Later, here']);
+    else w.eq('both changes stay, here and there', [a, b].map((d) => [d.state.settings.checkIn, d.state.settings.lockAfter]), [[300, 33], [300, 33]]);
+  });
+}
+
+check('what a tab on the live version fetched shows in every tab of this version', async (w) => {
+  const [a, b] = await linkedUp(w, 'a', 'b');
+  await a.store.saveMany('tasks', ['t1', 't2'].map((id) => ({ id, title: 'As it was', minutes: 5 })));
+  await a.syncs();
+  await b.syncs();
+  const a2 = await a.tab('a2');
+  await letIn(w, a2);
+  await quiet(a2);
+  const old = await liveTab(w, a);
+  for (const d of [old, a, a2]) await d.syncs();
+  for (const id of ['t1', 't2']) {
+    await b.store.save('tasks', { ...find(b, 'tasks', id), title: 'Changed on b' });
+    await b.syncs();
+  }
+  for (const d of [old, a, a2]) await d.syncs();
+  await wait(100);
+  w.eq('it shows in both', [a, a2].map((d) => find(d, 'tasks', 't1').title), ['Changed on b', 'Changed on b']);
+  await a2.store.save('tasks', { ...find(a2, 'tasks', 't1'), minutes: 25 });
+  for (const d of [a2, a, b]) await d.syncs();
+  w.eq('and a change there keeps it', [find(b, 'tasks', 't1').title, find(b, 'tasks', 't1').minutes], ['Changed on b', 25]);
+});

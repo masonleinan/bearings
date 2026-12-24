@@ -210,6 +210,15 @@ check('the passphrase opens it after a restart, and a wrong one does not', async
   w.eq('opening it changed nothing either', await d.disk(), disk);
 });
 
+check('the starting categories stay in the order they were made', async (w) => {
+  const d = await w.ready();
+  const names = d.state.categories.map((c) => c.name);
+  w.eq('each was made a moment after the one before', d.state.categories.map((c) => c.createdAt - d.state.categories[0].createdAt), [0, 1, 2, 3, 4, 5]);
+  await d.reopen();
+  await d.unlock();
+  w.eq('the same after a restart', d.store.live('categories').map((c) => c.name), names);
+});
+
 check('the recovery key opens it when the passphrase is forgotten, however it is typed', async (w) => {
   const d = await w.device('d');
   // A key with every letter and number there is, so each of the ones people mix up is in it.
@@ -299,6 +308,25 @@ check('changing the passphrase: the old one stops, the new one and the recovery 
   }
 });
 
+check('a new passphrase or recovery key that came out wrong never takes the place of one that works', async (w) => {
+  const d = await w.ready();
+  const had = await fill(d);
+  const disk = await d.disk();
+  const subtle = win(d).SubtleCrypto.prototype;
+  const { wrapKey } = subtle;
+  subtle.wrapKey = async function wrong(...a) {
+    const out = new Uint8Array(await wrapKey.apply(this, a));
+    out[7] ^= 1; // one bit, as from a computer that's failing
+    return out.buffer;
+  };
+  w.ok('the passphrase is not changed', await fails(d.store.changePassphrase(PASS, NEXT)));
+  w.ok('nor the recovery key', await fails(d.store.newRecoveryKey(PASS).then((made) => made.use())));
+  subtle.wrapKey = wrapKey;
+  w.eq('the disk is as it was', await d.disk(), disk);
+  w.eq('the ones from before still open it', await opens(d, { pass: PASS }, { pass: NEXT }, { code: d.recovery }), [true, false, true]);
+  w.eq('the same records', d.all(), had);
+});
+
 check('a new recovery key: the old one works until the new one is saved, then stops', async (w) => {
   const d = await w.ready();
   const had = await fill(d);
@@ -356,6 +384,23 @@ check('a new passphrase from another device that arrives while the old one is be
   w.eq('the new one opens it', [d.status, d.all()], ['open', had]);
 });
 
+check('the same keys from another device, with when they were changed, bring only the time', async (w) => {
+  const d = await w.ready();
+  const shared = copyOf(d.store.sharedKeys());
+  // Set up by a version that didn't note when. Without the time, a change made here on a slow clock would lose.
+  await d.reopen();
+  await d.tamper((rows) => {
+    delete rows.vault[0].passAt;
+    delete rows.vault[0].recAt;
+  });
+  await d.reopen();
+  w.eq('it has no times', d.store.keyTimes(), {});
+  await d.store.adoptKeys(shared, d.store.vaultId());
+  w.eq('now it does', d.store.keyTimes(), { pass: shared.pass.at, recovery: shared.recovery.at });
+  w.eq('and nothing is said about a change', d.store.keyNews(), null);
+  w.eq('the same ones open it', await opens(d, { pass: PASS }, { code: d.recovery }), [true, true]);
+});
+
 /* ---------- More than one tab ---------- */
 
 check('changes made in two tabs one after the other both stay', async (w) => {
@@ -374,7 +419,7 @@ check('changes made in two tabs one after the other both stay', async (w) => {
   w.eq('the same records', a.all(), had);
 });
 
-gap('a passphrase arriving in one tab does not undo a new recovery key saved in another at that moment', 'found', async (w) => {
+check('a passphrase arriving in one tab does not undo a new recovery key saved in another at that moment', async (w) => {
   const a = await w.ready();
   const news = await changedElsewhere(w, a, NEXT);
   const b = await a.tab();
@@ -384,6 +429,20 @@ gap('a passphrase arriving in one tab does not undo a new recovery key saved in 
   b.close();
   await a.reopen();
   w.eq('the new passphrase and the new recovery key', await opens(a, { pass: NEXT }, { code: made.code }), [true, true]);
+});
+
+check('a tab on its lock screen while Bearings is erased in another starts again, at set-up', async (w) => {
+  const a = await w.ready();
+  await fill(a);
+  const b = await a.tab();
+  w.eq('it is locked', b.status, 'locked');
+  win(b).before = true;
+  await a.store.wipeDevice();
+  for (let i = 0; i < 1000 && win(b).before; i++) await wait(10);
+  w.ok('its page loads again by itself', !win(b).before);
+  a.close();
+  await b.reopen();
+  w.eq('it can be set up', b.status, 'setup');
 });
 
 check('Lock now locks the other tabs too', async (w) => {
@@ -422,7 +481,7 @@ check('a tab from before a backup was restored in another cannot change how the 
   const made = await b.store.newRecoveryKey(PASS);
   const now = await restoreOther(w, a);
   const disk = await a.disk();
-  const words = 'set up again in another tab';
+  const words = 'set up again or restored in another tab';
   await w.refuses('a new passphrase', b.store.changePassphrase(PASS, NEXT), words);
   await w.refuses('one after the recovery key', b.store.resetPassphrase(NEXT), words);
   await w.refuses('a recovery key made before', made.use(), words);
@@ -434,7 +493,7 @@ check('a tab from before a backup was restored in another cannot change how the 
   w.eq('the restored one opens with its own passphrase', [await opens(a, { pass: PASS }, { pass: OTHER }), a.all()], [[false, true], now]);
 });
 
-gap('a tab from before a backup was restored in another cannot spoil the restored records', 'found', async (w) => {
+check('a tab from before a backup was restored in another cannot spoil the restored records', async (w) => {
   const a = await w.ready();
   const b = await a.tab();
   await b.unlock();
@@ -449,7 +508,53 @@ gap('a tab from before a backup was restored in another cannot spoil the restore
   w.eq('the restored records', a.all(), now);
 });
 
-gap('a tab from before a backup was restored in another does not turn sync back on', 'found', async (w) => {
+check('a tab from before a backup was restored in another locks, says why, and opens the restored one', async (w) => {
+  const a = await w.ready();
+  await fill(a);
+  const b = await a.tab();
+  await b.unlock();
+  const now = await restoreOther(w, a);
+  await w.refuses('saving there', b.store.save('tasks', task('t9', 'From the old tab')), 'set up again or restored in another tab');
+  w.eq('it locked, with nothing left in it', [b.status, b.store.swapped(), b.state.tasks.length], ['locked', true, 0]);
+  await b.unlock(OTHER);
+  w.eq('it opens the restored one', [b.store.swapped(), b.all()], [false, now]);
+  await b.store.save('tasks', task('t9', 'Saved after unlocking'));
+  await a.reopen();
+  await a.unlock(OTHER);
+  w.eq('and saves there', [a.state.tasks.some((t) => t.id === 't9'), a.store.damagedKeys()], [true, []]);
+});
+
+check('a backup restored in another tab in the moment a passphrase was accepted', async (w) => {
+  const a = await w.ready();
+  await fill(a);
+  const b = await a.tab(); // on its lock screen
+  // The word that the other tab restored something is still on its way.
+  const { prototype } = win(a).BroadcastChannel;
+  prototype.postMessage = () => {};
+  const { subtle } = win(b).crypto;
+  const { unwrapKey } = subtle;
+  let now = null;
+  let looked = null;
+  subtle.unwrapKey = async (...x) => {
+    const key = await unwrapKey.apply(subtle, x);
+    now ||= await restoreOther(w, a);
+    looked ||= b.store.catchUp(); // and now it's here, just after the passphrase was
+    return key;
+  };
+  let err = null;
+  await b.unlock().catch((e) => { err = e; });
+  await looked;
+  w.ok('the old passphrase opens nothing any more, in plain words', err?.plain, String(err));
+  await fails(b.store.save('tasks', task('t9', 'From the old tab')));
+  subtle.unwrapKey = unwrapKey;
+  w.eq('the restored one opens there', [await fails(b.unlock(OTHER)), b.all()], [false, now]);
+  b.close();
+  await a.reopen();
+  await a.unlock(OTHER);
+  w.eq('and nothing in it is spoiled', [a.store.damagedKeys(), a.all()], [[], now]);
+});
+
+check('a tab from before a backup was restored in another does not turn sync back on', async (w) => {
   const a = await w.ready('d', { sync: true });
   await a.store.save('tasks', task('t1', 'As it was'));
   await a.syncs();
@@ -468,7 +573,7 @@ gap('a tab from before a backup was restored in another does not turn sync back 
   w.eq('sync stays off, and the restored copy stays', [a.sync.status().on, a.state.tasks.map((t) => t.title)], [false, ['As it was']]);
 });
 
-gap('setting up in a tab left on the set-up screen does not delete what another tab set up', 'found', async (w) => {
+check('setting up in a tab left on the set-up screen does not delete what another tab set up', async (w) => {
   const a = await w.device('d');
   const b = await a.tab();
   w.eq('both ask to be set up', [a.status, b.status], ['setup', 'setup']);
@@ -503,12 +608,45 @@ check('one damaged record does not keep you out, is counted, and stays until you
   await d.reopen();
   w.eq('locked, it does not say so', d.store.damagedKeys(), []);
   await d.unlock();
+  d.store.lock();
+  w.eq('nor once it is locked again', d.store.damagedKeys(), []);
+  await d.unlock();
   w.eq('it is still there and still counted', [d.store.damagedKeys(), (await d.disk()).rows.tasks.find((r) => r.id === 't1')], [['tasks:t1'], bad]);
   await d.store.dropDamaged();
   w.eq('let go, it is gone from the disk', [d.store.damagedKeys(), (await d.disk()).rows.tasks.map((r) => r.id).sort()], [[], ['t2', 't3']]);
   await d.reopen();
   await d.unlock();
   w.eq('and nothing else is', [d.store.damagedKeys(), d.all()], [[], rest]);
+});
+
+check('a damaged record stays marked while its new copy cannot be saved, so a backup still leaves it out', async (w) => {
+  const d = await w.ready();
+  await fill(d);
+  await d.reopen();
+  await d.tamper((rows) => {
+    const box = rows.tasks.find((r) => r.id === 't1');
+    box.ct = spoil(box.ct);
+  });
+  await d.open();
+  await d.unlock();
+  const room = fillUp(d);
+  w.ok('saving it again fails', await fails(d.store.save('tasks', task('t1', 'Typed again'))));
+  room();
+  w.eq('it still counts as damaged', d.store.damagedKeys(), ['tasks:t1']);
+  w.eq('a backup leaves it out', (await d.store.makeBackup()).data.tasks.map((r) => r.id), ['t2']);
+  await d.store.save('tasks', task('t1', 'Typed again'));
+  w.eq('saved, it no longer does', [d.store.damagedKeys(), (await d.store.makeBackup()).data.tasks.length], [[], 2]);
+});
+
+check('keys that are damaged beyond reading are turned away in plain words', async (w) => {
+  const d = await w.ready();
+  await d.reopen();
+  await d.tamper((rows) => { rows.vault[0].byPass.key = '*** not base64 ***'; });
+  await d.open();
+  await w.refuses('the passphrase', d.unlock(), "didn't work");
+  await d.tamper((rows) => { rows.vault[0].kdf.salt = '*** not base64 ***'; });
+  await d.open();
+  await w.refuses('what it is worked out with', d.unlock(), "didn't work");
 });
 
 check('damaged settings go back to how they started, and everything else opens', async (w) => {
@@ -769,6 +907,7 @@ class Reader {
 
   async create(o) {
     this.asked(o);
+    if (o.publicKey.authenticatorSelection.authenticatorAttachment !== 'platform') throw new Error('it has to be the reader in this device, not a key or a phone that can be lost');
     const id = crypto.getRandomValues(new Uint8Array(16));
     this.keys.set(hex(id), await crypto.subtle.generateKey({ name: 'HMAC', hash: 'SHA-256' }, false, ['sign']));
     // Most only say here that they can, and give the secret when asked the first time.

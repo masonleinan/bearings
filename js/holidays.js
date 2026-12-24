@@ -64,7 +64,16 @@ export function parseSchoolDays(text) {
     if (name.length > SCHOOL_LIMITS.name) return bad(`keep the name under ${SCHOOL_LIMITS.name} letters.`);
     days.push([from, to, name]);
   }
-  return { days: days.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)), error: '' };
+  return { days: byDay(days), error: '' };
+}
+const byDay = (days) => days.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+
+// What the form saves: was is what it opened with, typed what it says, now what's saved by then. What was
+// added or taken out in the form goes on top of that, so a line added on another device stays.
+export function breaksOnTop(was, typed, now) {
+  const has = (list, day) => list.some((x) => x.join() === day.join());
+  const kept = goodBreaks(now).filter((x) => has(typed, x) || !has(goodBreaks(was), x));
+  return byDay([...kept, ...typed.filter((x) => !has(goodBreaks(was), x) && !has(kept, x))]);
 }
 export const schoolDaysText = (days) => goodBreaks(days).map(([a, b, name]) => `${a}${b === a ? '' : ` to ${b}`} ${name}`).join('\n');
 export const goodBreaks = (days) => (Array.isArray(days) ? days.filter(goodBreak) : []);

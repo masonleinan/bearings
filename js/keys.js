@@ -8,11 +8,26 @@
 // passAt and recAt say when each was last changed. Devices set up before this existed have neither,
 // and may each have their own passphrase, so nothing is shared until one is changed.
 //
+// Two more things go wherever the wrapped keys go, both optional and made by later versions:
+// - ids: the record id secret of the first master key, once that has been replaced, sealed (store.js).
+// - pair: a key pair that belongs to the recovery key, { pub, priv }: the public half as it is, the
+//   private half wrapped by the recovery key. A new recovery key ends it.
+//
 // Plain values in and out; store.js does the saving.
 
 const isWrapped = (w) => !!w && typeof w.iv === 'string' && typeof w.key === 'string';
 const isKdf = (k) => typeof k?.salt === 'string' && Number.isInteger(k.rounds) && k.rounds >= 100000 && k.rounds <= 10000000;
-export const isVault = (v) => !!v && isKdf(v.kdf) && isWrapped(v.byPass) && isWrapped(v.byRecovery);
+const isSealed = (b) => !!b && typeof b.iv === 'string' && typeof b.ct === 'string';
+const isPair = (p) => typeof p?.pub === 'string' && (isSealed(p.priv) || isWrapped(p.priv));
+export const isVault = (v) => !!v && isKdf(v.kdf) && isWrapped(v.byPass) && isWrapped(v.byRecovery) && (v.ids === undefined || isSealed(v.ids));
+
+// Whether a newer version made these wrapped keys, or this box of them, in a way this one doesn't know.
+// Without a number, it's the first way. READS says all this version can read, so a later one that knows
+// another way to work out a key has only to add its name to KDFS.
+export const BOX = 1;
+const KDFS = ['PBKDF2-SHA-256'];
+export const READS = [BOX, ...KDFS].join(' ');
+export const isNewer = (v) => (v?.version !== undefined && v.version !== BOX) || [v?.kdf, v?.pass?.kdf].some((k) => k?.name !== undefined && !KDFS.includes(k.name));
 
 // A time that makes sense. A broken one would win over every later change. One that's only ahead of
 // this device's clock still counts: clocks are sometimes days off, and passing over a real change
@@ -25,8 +40,8 @@ const time = (v) => (Number.isSafeInteger(v) && v > 0 && v < LAST ? v : 0);
 export const nextAt = (had, now = Date.now()) => Math.max(now < LAST - 1e11 ? now : 0, time(had) + 1);
 
 // What travels with the wrapped keys, in a link code or a backup.
-export const portable = ({ kdf, byPass, byRecovery, passAt, recAt }) =>
-  ({ kdf, byPass, byRecovery, ...(time(passAt) ? { passAt } : {}), ...(time(recAt) ? { recAt } : {}) });
+export const portable = ({ kdf, byPass, byRecovery, passAt, recAt, ids, pair }) =>
+  ({ kdf, byPass, byRecovery, ...(isSealed(ids) ? { ids: { iv: ids.iv, ct: ids.ct } } : {}), ...(isPair(pair) ? { pair } : {}), ...(time(passAt) ? { passAt } : {}), ...(time(recAt) ? { recAt } : {}) });
 
 // The same, from a backup file. Nothing seals these two times there, so one from the future (an
 // edited file) is left out, or its passphrase would win over the one in use now.
@@ -37,8 +52,8 @@ export const fromBackup = (v, now = Date.now()) =>
 // What this device has to share, or null when nothing was changed since sharing began.
 export function toShare(v) {
   const pass = time(v?.passAt) ? { at: v.passAt, kdf: v.kdf, byPass: v.byPass } : null;
-  const recovery = time(v?.recAt) ? { at: v.recAt, byRecovery: v.byRecovery } : null;
-  return pass || recovery ? { pass, recovery } : null;
+  const recovery = time(v?.recAt) ? { at: v.recAt, byRecovery: v.byRecovery, ...(isPair(v.pair) ? { pair: v.pair } : {}) } : null;
+  return pass || recovery ? { version: BOX, pass, recovery } : null;
 }
 
 // Tells one state of the shared keys from another.
@@ -65,6 +80,8 @@ export function mergeKeys(v, remote) {
 
   if (recovery && recovery.byRecovery.key !== v.byRecovery.key && wins(recovery.at, recovery.byRecovery.key, time(v.recAt), v.byRecovery.key)) {
     Object.assign(next, { byRecovery: { iv: recovery.byRecovery.iv, key: recovery.byRecovery.key }, recAt: recovery.at });
+    delete next.pair;
+    if (isPair(recovery.pair)) next.pair = recovery.pair;
     took.recovery = true;
   } else if (time(v.recAt) && recovery?.byRecovery.key !== v.byRecovery.key) ahead = true;
 

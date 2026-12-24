@@ -170,7 +170,10 @@ link, and the browser's own Back, return to the same place with the same form op
 typed in it kept. Only Back opens it by itself. Reached another way, opening the same thing brings what
 was typed back and says so (`js/aside.js`). If it was saved since, only what you typed is put on top of
 it, and a line names anything changed in both places. A task's form that stays open while another device
-saves the task does the same when you press Save, Mark done or Skip this one. The way back is held in
+saves the task does the same when you press Save, Mark done or Skip this one, and so does an event's when
+you press Save. An event's form stops to ask when the day it was opened on isn't one of its days any more.
+Every other form saves only what was changed in it, and Delete deletes the thing as it is by then
+(`onTopOf` in `js/store.js`). The way back is held in
 memory only (`js/jump.js`): the browser's history, which isn't encrypted, gets a random number and none
 of your words.
 
@@ -253,9 +256,109 @@ live in the `life` store as `kind: 'record'`, encrypted and synced like the rest
 - Turning on Face ID or Windows Hello later asks for the passphrase first.
 - Records removed from a backup file or from the browser's storage, or put back to an older copy,
   aren't noticed: each record is sealed on its own.
+- A record and the note that it still has to be sent are written in one step, and each write first
+  checks that the keys on the disk are the ones this tab opened. If Bearings was set up again or
+  restored in another tab, nothing is written and the tab locks and says so. Open tabs tell each other
+  which records changed (never what's in them) and read those from the disk.
 - Bank alerts count only when Gmail confirms the email came from the bank's own domain.
 - Browsers keep every site at one address together, so nothing else should be published from the
   same GitHub account: its pages could read what Bearings keeps in the browser.
+
+## Updates
+
+A new version is fetched whole or not at all (`sw.js`): its files have to add up to the number
+`SUM`, so a dropped connection or a host that's partly behind changes nothing. A page's files all come from
+that copy, so Bearings also opens when it's offline or the host answers with an error. The new version
+takes over once every open page has loaded, and a page starts again with it while it's locked and nothing
+is typed (`js/update.js`). Until then it goes on as the version it began with. A window that's asleep
+can't answer, so it holds the new version up; Settings then says to close the others. When a device hasn't
+room for two copies, the old one makes way (a page that's still loading then gets the rest of its files
+from it first, or starts again), and without room for one Bearings runs from the network and
+Settings says so. A copy the browser cleared is fetched again. If the browser gives errors for the copy, the
+page comes from the network, all of it, and later versions still arrive.
+
+After changing any file of the app, raise the number in `CACHE` for a release and run
+`python tools/shell.py`, which writes `SUM`. Without that nobody would get the new version, so
+`tools/check.py` fails when it's wrong. After merging two branches, run it again.
+
+`js/format.js` has the number of the way things are saved. A device that meets a higher one, in the
+settings, from the sync server or in another tab, has an older Bearings: it shows a line on every
+screen, still opens and makes backups, and saves and sends nothing until it's updated. Backups and link
+codes from a newer version are refused. Raise it only for a change that an older version would damage.
+
+Before `FORMAT` is raised for the first time, or a passphrase's key is worked out in a new way
+(`js/keys.js`), in this order:
+
+1. The sync server that counts formats (`server/core.js`) is live.
+2. Every device has been opened with a version past 39. Version 39 and older don't look at the number.
+3. Only then the version with the higher number goes live.
+
+With a server from before step 1, only the settings can say that there's a newer version, and they may
+come after other records. A device takes in each page as it comes, so a long first sync goes on where a bad
+connection cut it off, and stops when it gets to those settings. It sends nothing before it has seen every
+page, so what's on the server stays as the newer version saved it.
+
+While a device or a tab still has version 38 or 39, two things can go wrong that this version can't prevent:
+
+- With three devices, one of them on 38 or 39, a setting changed on two of them can end up as the earlier of the two.
+  When this version settles two changes it has to give the one that wins a later time, or they would undo it,
+  and that time can beat a third change made in between. They would take anything added to tell them apart
+  for one more setting. It ends once every device is past 39.
+- A tab with one of those beside one with this version writes what it remembers over what's on the disk. This
+  version keeps its own list of what to send, compares everything with the server once a day while that goes
+  on, and saves a change again when that tab put an older copy over it, of a record or of a setting. But if the
+  same record or setting is changed in both tabs, the last one to save it wins, and a change that it put an
+  older copy over is lost if this version's tab was closed or locked before it noticed. What such a tab
+  saved at the very moment it was closed goes out with that daily comparison.
+
+If a newer version has to change the storage itself, a tab with this version lets go of it once nothing is
+half typed there, and says so until then.
+
+## The checks
+
+`python tools/check.py` runs all of them, in about two minutes. It needs Python, Git and
+Edge or Chrome, and nothing else. They run in a hidden browser with made-up data, and never touch your own Bearings,
+the live site, the live sync server or Google. Only one run goes at a time on a small computer; another
+one waits its turn. Before a version goes live, run it with everything committed: it notes the files that
+passed, and the guard on pushing lets only those through.
+
+    python tools/check.py                          everything
+    python tools/check.py --part tests             one part: tests, standin, net or screens
+    python tools/check.py --only "recovery key"    only what has these words in its name
+
+| Part | Where | What it covers |
+| --- | --- | --- |
+| `tests` | `js/tests.js` | Plain logic: dates, repeats, money, merging, encryption, the sync server's rules, the content rules in `index.html`, and the lists that have to match each other |
+| `standin` | `js/tests.js` | The same server rules, against `tools/sync_standin.py` |
+| `net` | `checks/` | Whole pretend devices with their own storage: unlocking, tabs, backups, linking, sync with a bad connection or a server in trouble, and what versions 37 and 38 saved and sent (39 saves and sends the same as 38) |
+| `screens` | `tools/screens.py` | The real screens, as a person uses them: setting up, locking, getting back in, backups, sync between two devices, being offline, and the change from the live version to this one |
+
+What they can't show, so try these by hand on a real device before trusting a change to them:
+
+- A real phone: Safari on an iPhone, the home screen app, the share sheet, the keyboard.
+- Real Windows Hello or Face ID. The checks use a pretend reader.
+- A notification arriving. They check when each is due and how it's sealed, not that one shows.
+- The real sync server on Cloudflare. They run its code (`server/core.js`) in the browser, with its storage in
+  memory.
+- Google: signing in, the calendar, Gmail. Only what Bearings makes of the answers is checked.
+- How it looks.
+
+To add one, pick the cheapest place that shows the fault:
+
+- A plain function: `eq('what should be true', got, expected)` in `js/tests.js`.
+- Something about storage, tabs, sync or several devices: `check('what should be true', async (w) => { ... })`
+  in the file in `checks/` it belongs to. `w.ready()` gives a device that's set up, `w.linked(a, 'b')` one
+  linked to it, `w.server.fault` makes the server fail. `checks/kit.js` has the rest.
+- Something only a screen shows: `@flow("what a person does")` on a function in `tools/screens.py`. Often a line
+  in a walk that's there already is enough, and quicker.
+- A rule of the server: change `server/core.js` and `tools/sync_standin.py` together. The checks run on both.
+
+Then break the app on purpose in the way the check is for, see it fail, and take that out again. A check
+nobody has seen fail may not check anything. Wait for something to be true, never for a stretch of time: `d.fire(ms)`
+lets a device's timers go, `d.clock.off` moves its clock, and `d.until(...)` waits in a walk.
+
+Each version that goes live leaves an example of what it saved in `checks/examples/`, made with
+`python tools/check.py --example` and added to the list in `checks/older.js`. Every later version has to open it. Never change one that's there.
 
 ## The sync server
 
@@ -265,6 +368,17 @@ root directory `server`). `server/core.js` is what it does; `tools/sync_standin.
 Python copy of it for local use, and the two have to stay in step. Its address is in
 `js/config.js` and in `connect-src` in `index.html`. `tests.html?server=live` checks it, but
 only while no Bearings uses it yet: it claims the server and then erases it.
+
+If the server is put back to an earlier copy, each device notices on its next sync, because the last record
+it read or sent is no longer where it was. It then reads everything again and sends what the server is missing.
+The first sync after version 39 does the same once, because 39 and older could save a record without noting that it
+had to be sent. What the server has already isn't sent, so that costs it reading only.
+Changes go out in several requests when there are many or they're long. A record the server refuses
+doesn't hold up the others: it stays on the list, is tried again after an hour, and Settings says one
+item couldn't be sent. A setting nobody has changed never replaces one that was changed on another device.
+The server also keeps the highest format number it has seen and turns away anything sent by a device with a
+lower one. Devices work with a server from before that too, but see Updates before raising the number. A
+number from the server isn't sealed, so a device believes it only for as long as the server says it.
 
 If the passphrase and recovery key are lost on every device, nothing can prove it's the Bearings
 that owns the server any more. Whoever owns the Cloudflare account can still take the server back:

@@ -13,8 +13,8 @@
 //
 // Routes, under /sync:
 //   claim        { token }                      -> { ok, seq, epoch }   claims the server, or confirms it's ours
-//   pull         { token, since }               -> { records, seq, more, epoch, keys }   keys: the version of the locked keys, 0 for none
-//   push         { token, records }             -> { seq, epoch }
+//   pull         { token, since, format }       -> { records, seq, more, epoch, keys, format }   keys: the version of the locked keys, 0 for none
+//   push         { token, records, format }     -> { seq, epoch, format }
 //   link         { token, proof, iv, ct }       -> { ok, expires }      a one-time code for adding a device
 //   link/claim   { proof }                      -> { iv, ct }           used by the new device, no token yet
 //   keys/put     { token, proof, iv, ct, base } -> { ok, at }           the locked keys, sealed; base: the version they replace
@@ -31,6 +31,10 @@
 // the server would stay claimed for good. Whoever owns the Cloudflare account can put a code there
 // (the secret RESET_CODE); the same code typed into Bearings erases the server. Each code works once,
 // and without one this route does nothing.
+//
+// format: which way of saving things a device knows (js/format.js), 1 when it doesn't say. The server
+// keeps the highest it has heard and refuses records from a device with a lower one, which
+// might undo what it can't read.
 //
 // Notifications, under /sync/notify/ (the reminders themselves go out from deliver(), below):
 //   key          { token }                      -> { key }              the public key browsers subscribe with
@@ -145,22 +149,36 @@ export async function handle(request, db, now = Date.now(), { resetCode = null }
   }
   if (!owner) return fail(404, 'unclaimed');
   if (!same(owner, given)) return fail(403, 'wrong-token');
-  const epoch = db.getMeta('epoch');
+  let epoch = db.getMeta('epoch');
+
+  const format = Number.isSafeInteger(body.format) && body.format > 0 && body.format < 10000 ? body.format : 1;
+  let newest = Number(db.getMeta('format')) || 1;
+  if (['pull', 'push'].includes(route) && format > newest) {
+    newest = format;
+    db.setMeta('format', newest);
+  }
 
   if (route === 'pull') {
     const since = Number.isSafeInteger(body.since) && body.since >= 0 ? body.since : 0;
+    // A device that has read further than there is: this server was put back to an earlier copy. A new
+    // epoch makes every device start over and send what's missing.
+    if (since > db.lastSeq()) {
+      epoch = newEpoch();
+      db.setMeta('epoch', epoch);
+    }
     const rows = db.changesSince(since, PAGE + 1);
     const more = rows.length > PAGE;
     const records = rows.slice(0, PAGE);
     const seq = more ? records[records.length - 1].seq : Math.max(since, db.lastSeq());
-    return answer(200, { records, seq, more, epoch, keys: readJson(db, 'keys', null)?.at || 0 });
+    return answer(200, { records, seq, more, epoch, keys: readJson(db, 'keys', null)?.at || 0, format: newest });
   }
 
   if (route === 'push') {
+    if (format < newest) return fail(409, 'old-format', { format: newest });
     const list = body.records;
     if (!Array.isArray(list) || list.length > MAX_PUSH || !list.every(validRecord)) return fail(400, 'bad-records');
     const seq = db.putRecords(list.map(({ s, id, iv, ct }) => ({ s, id, iv, ct })));
-    return answer(200, { seq, epoch });
+    return answer(200, { seq, epoch, format: newest });
   }
 
   if (route === 'link') {
@@ -189,7 +207,7 @@ export async function handle(request, db, now = Date.now(), { resetCode = null }
 
 function eraseAll(db) {
   db.clearAll();
-  for (const k of ['keys', ...NOTIFY_META]) db.setMeta(k, null);
+  for (const k of ['keys', 'format', ...NOTIFY_META]) db.setMeta(k, null);
 }
 
 /* ---------- Notifications ---------- */

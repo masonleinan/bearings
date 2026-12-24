@@ -1,7 +1,7 @@
 // Records: personal information for filling in forms, grouped (personal details, IDs, address
 // history, …). Each value has a Copy button; ID and policy numbers stay hidden until shown.
 
-import { state, save, stableId } from '../store.js';
+import { state, save, stableId, onTopOf } from '../store.js';
 import {
   GROUPS, LIMITS, groupOf, cleanField, recordTitle, spanWord, recordError, recordsIn, historyCheck, gapWord, monthWord, masked, copied,
 } from '../records.js';
@@ -194,14 +194,14 @@ function recordDialog(g, rec) {
     if (problem) return showError(form, problem);
     await withUndo(async (close) => {
       const base = rec || (g.single ? { id: await stableId('record', g.key) } : {});
-      const saved = await save('life', { ...base, kind: 'record', group: g.key, fields, notes, from, to, deleted: false });
+      const saved = await save('life', onTopOf('life', base, { ...base, kind: 'record', group: g.key, fields, notes, from, to, deleted: false }, ['fields']));
       close();
       return `${rec ? 'Saved' : 'Added'} ${recordTitle(saved)}`;
     });
   });
   wireDelete(d.querySelector('[data-role="delete"]'), async () => {
     await withUndo(async (close) => {
-      await save('life', { ...rec, deleted: true });
+      await save('life', onTopOf('life', rec, { ...rec, deleted: true }));
       close();
       return g.single ? `Cleared ${g.title.toLowerCase()}` : `Deleted ${recordTitle(rec)}`;
     });

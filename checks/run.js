@@ -5,7 +5,7 @@
 
 import { LOCAL, all, inGroup, runOne, sweep } from './kit.js';
 
-const GROUPS = { unlock: 'Unlocking', backup: 'Backups', link: 'Linking', sync: 'Sync', older: 'Older versions' };
+const GROUPS = { unlock: 'Unlocking', backup: 'Backups', link: 'Linking', sync: 'Sync', older: 'Older versions', newer: 'A newer version' };
 
 const q = new URLSearchParams(location.search);
 const summary = document.getElementById('summary');

@@ -10,9 +10,10 @@ import {
   dueOn, oneOffDays, dayChange, followSeries, withDayChange,
 } from './plan.js';
 import * as cx from './crypto.js';
+import { STORES } from './db.js';
 import { ruleOf, occursOn, nextOn, addUnits, describeRule, nextTask, monthChoices, untouchedCopy, sameRule, changeOnce, usualOf, isMovedOnce } from './repeat.js';
-import { pick, after, mergeSettings, sameRecord } from './merge.js';
-import { handle, MemoryDb, PAGE, LINK_TRIES, RESET_CODE_MIN, nextDue, takeDue, deliver, LATE_LIMIT } from '../server/core.js';
+import { pick, after, mergeSettings, sameRecord, changedHere } from './merge.js';
+import { handle, MemoryDb, STORES as SERVER_STORES, PAGE, LINK_TRIES, RESET_CODE_MIN, nextDue, takeDue, deliver, LATE_LIMIT } from '../server/core.js';
 import { encryptFor, decryptAs, vapidHeader, newVapidKeys, b64url, fromB64url, pushHostOk } from '../server/push.js';
 import { reminderList, seal, unseal, TEXTS } from './notify.js';
 import { LIVE_SYNC_URL } from './config.js';
@@ -40,7 +41,7 @@ import { moneyPicture, checkPurchase, fitsOn, findPay, suggestWeekly } from './a
 import { weeklyQuestion, notesFor, routinesFor, stalledPlans, spendingFor, drift, readPiecesImport, planPiecesImport } from './magnetism.js';
 import { needsYou, waitingFor, needWords } from './needs.js';
 import { onTop } from './aside.js';
-import { easter, holidaysOn, holidayLine, useSchoolDays, parseSchoolDays, schoolDaysText, goodBreaks } from './holidays.js';
+import { easter, holidaysOn, holidayLine, useSchoolDays, parseSchoolDays, schoolDaysText, goodBreaks, breaksOnTop } from './holidays.js';
 import { planTime, timeKey, withMove, moveWords } from './life.js';
 import {
   SHOW, readWhen, whenParts, whenWords, whenUnder, markWhen, markError, cleanMark, applyChange, plansCount, hitWords, standing, treeStops, pastShown, stopOf, findInTree, treeText, pastWord, servesWords,
@@ -48,7 +49,7 @@ import {
 import { googleLine, syncLine, SYNC_QUIET } from './connection.js';
 import { damagedWords, damagedLine } from './damage.js';
 import * as keys from './keys.js';
-import { mend, isAhead } from './sync.js';
+import { mend, isAhead, wentBack } from './sync.js';
 import { readQuick, sayReading, asKind, asTyped, atTime, unfit, toTask, toEvent, readingKey } from './quick.js';
 import { openTaskEditor, readTask } from './editors.js';
 import { closeDialog, esc, runAction } from './ui.js';
@@ -761,6 +762,20 @@ async function cryptoChecks() {
   const byRecovery = await cx.wrap(key, await cx.secretKey(secret, 'recovery'));
   eq('recovery secret unwraps the key', await cx.open(await cx.unwrap(byRecovery, await cx.secretKey(secret, 'recovery')), 'tasks', box), rec);
   eq('same secret for another purpose fails', await throws(async () => cx.unwrap(byRecovery, await cx.secretKey(secret, 'device'))), true);
+
+  // Every seal needs a random start of its own: two with the same one give away what's in both. With
+  // 40 of them, each of the 12 places has more than one value, unless it isn't random.
+  const starts = async (make) => {
+    const ivs = [];
+    for (let i = 0; i < 40; i++) ivs.push(cx.fromB64((await make()).iv));
+    return Array.from({ length: 12 }, (_, at) => new Set(ivs.map((iv) => iv[at])).size > 1);
+  };
+  const random = Array(12).fill(true);
+  eq('every record sealed starts at random, all of it', await starts(() => cx.seal(key, 'tasks', rec)), random);
+  const boxSecret = await cx.keyBoxSecret(key);
+  eq('so does every key box', await starts(() => cx.sealKeyBox(boxSecret, { a: 1 })), random);
+  const kek = await cx.secretKey(secret, 'recovery');
+  eq('and every wrapped key', await starts(() => cx.wrap(key, kek)), random);
 }
 
 // Sync: which copy wins
@@ -775,20 +790,42 @@ eq('merge: a tie ends the same on both devices', [pick({ updatedAt: 5 }, { updat
 
 async function idChecks() {
   const key = await cx.newMasterKey();
-  const k1 = await cx.recordIdKey(key);
-  const k2 = await cx.recordIdKey(key);
-  const other = await cx.recordIdKey(await cx.newMasterKey());
+  const keyFor = async (master) => cx.recordIdKey(await cx.recordIdSecret(master));
+  const k1 = await keyFor(key);
+  const k2 = await keyFor(key);
+  const other = await keyFor(await cx.newMasterKey());
   const a = await cx.recordId(k1, 'acc|ofx|A1');
   eq('record id is the same on every device', a, await cx.recordId(k2, 'acc|ofx|A1'));
   eq('record id is short and url-safe', /^[A-Za-z0-9_-]{22}$/.test(a), true);
   eq('record id differs for different things', a === (await cx.recordId(k1, 'acc|ofx|A2')), false);
   eq('record id needs the key', a === (await cx.recordId(other, 'acc|ofx|A1')), false);
+
+  // What's worked out from a key has to stay the same in every version. Another record id, and every bank
+  // transaction comes in twice; another token or proof, and devices lose each other. These were
+  // worked out apart from this code (HKDF and HMAC-SHA-256), from the bytes 0 to 31.
+  const fixed = await crypto.subtle.importKey('raw', Uint8Array.from({ length: 32 }, (_, i) => i), 'AES-GCM', true, ['encrypt', 'decrypt']);
+  const boxSecret = await cx.keyBoxSecret(fixed);
+  eq('what is worked out from a key never changes', {
+    recordId: await cx.recordId(await keyFor(fixed), 'acc|ofx|A1'),
+    token: await cx.syncToken(fixed),
+    keyBox: boxSecret,
+    keyBoxProof: await cx.keyBoxProof(boxSecret),
+    linkProof: await cx.linkProof('K7QM2XPA0RTB9WCE'),
+  }, {
+    recordId: 'Y69JeFxj1HPB1UgJq0HH4A',
+    token: 'nPHbPOol8ZgXbZWkKan5-6KKBgOu26PcGujJNsS0bPs',
+    keyBox: 'ML07YuMHpbEPtBTnQ9c51SWDXW/3qF67L4WwlAQOXe4=',
+    keyBoxProof: 'EI3TLPmykhKTPKCPlKvgFAJ3pnvzXJWzKx8oByNwkRg',
+    linkProof: 'ovFSvgFayYPFprNwsaxggeagg8PaVWq3RjrvmgmGUek',
+  });
 }
 
 async function syncCryptoChecks() {
   const code = cx.newLinkCode();
   eq('link code shape', /^([0-9A-HJKMNP-TV-Z]{4}-){3}[0-9A-HJKMNP-TV-Z]{4}$/.test(code), true);
   eq('link code forgives case, spaces and O for 0', cx.parseLinkCode(' k7qm 2xpa ortb 9wce '), 'K7QM2XPA0RTB9WCE');
+  // 200 codes are 3200 letters: one of the 32 missing means it can't come up at all.
+  eq('link code uses all 32 letters and numbers', new Set(Array.from({ length: 200 }, cx.newLinkCode).join('').replace(/-/g, '')).size, 32);
   eq('link code too short', ['K7QM2-XPA', 'K7QM2-XPA4R'].map(cx.parseLinkCode), [null, null]);
 
   const key = await cx.newMasterKey();
@@ -819,8 +856,8 @@ async function syncCryptoChecks() {
   eq('reset code: long enough for the server', cx.newResetCode().length >= RESET_CODE_MIN, true);
 }
 
-// The sync server. send(route, body, now) -> { status, body }
-async function serverChecks(label, send, { clock = false, setCode = null } = {}) {
+// The sync server. send(route, body) -> { status, body }. setAhead(ms) puts its clock that far ahead.
+async function serverChecks(label, send, { setAhead = null, setCode = null } = {}) {
   const check = (name, actual, expected) => eq(`${label}: ${name}`, actual, expected);
   const A = 'token-a-'.padEnd(43, 'a');
   const B = 'token-b-'.padEnd(43, 'b');
@@ -862,16 +899,40 @@ async function serverChecks(label, send, { clock = false, setCode = null } = {})
   await send('link', { token: A, proof: 'p3', iv: 'aXY=', ct: 'Ym94' });
   for (let i = 0; i < LINK_TRIES; i++) await send('link/claim', { proof: 'nope' });
   check('too many wrong tries end the code', (await send('link/claim', { proof: 'p3' })).body.error, 'no-link');
-  if (clock) {
-    const t = 1_000_000;
-    await send('link', { token: A, proof: 'p4', iv: 'aXY=', ct: 'Ym94' }, t);
-    check('a code runs out after 10 minutes', (await send('link/claim', { proof: 'p4' }, t + 10 * 60000 + 1)).body.error, 'expired');
-    check('requests must be POST', (await send('pull', null, undefined, 'GET')).status, 405);
+  if (setAhead) {
+    await send('link', { token: A, proof: 'p4', iv: 'aXY=', ct: 'Ym94' });
+    await setAhead(9 * 60000);
+    check('a code still works after 9 minutes', (await send('link/claim', { proof: 'p4' })).status, 200);
+    await setAhead(0);
+    await send('link', { token: A, proof: 'p5', iv: 'aXY=', ct: 'Ym94' });
+    await setAhead(10 * 60000 + 1);
+    check('a code runs out after 10 minutes', [(await send('link/claim', { proof: 'p5' })).body.error, (await send('link/claim', { proof: 'p5' })).body.error], ['expired', 'no-link']);
+    await setAhead(0);
+  }
+  // Something a later version may ask for. It must never be taken for one of the others, least of all an erase.
+  const strange = await send('tidy-up', { token: A });
+  check('a request it does not know does nothing', [strange.status, strange.body.error, (await send('pull', { token: A, since: 4 })).body.records.length], [404, 'not-found', PAGE]);
+
+  // A device that has read further than there is: the server was put back to an earlier copy.
+  const here = await send('pull', { token: A, since: 0 });
+  const beyond = await send('pull', { token: A, since: 1e6 });
+  check('asked for more than there is: a new epoch', [beyond.status, typeof beyond.body.epoch, beyond.body.epoch !== here.body.epoch, beyond.body.records], [200, 'string', true, []]);
+  check('it stays, for every device', (await send('pull', { token: A, since: 0 })).body.epoch, beyond.body.epoch);
+
+  // A device with a newer Bearings raises the format, and older ones can't send any more.
+  {
+    const one = { s: 'tasks', id: 'f1', iv: 'aXY=', ct: 'YQ==' };
+    const was = await send('push', { token: A, records: [one] });
+    check('format: 1 when nobody says', [was.status, was.body.format, (await send('pull', { token: A, since: 0, format: 'x' })).body.format], [200, 1, 1]);
+    check('format: a higher one is kept', [(await send('pull', { token: A, since: 0, format: 3 })).body.format, (await send('pull', { token: A, since: 0 })).body.format], [3, 3]);
+    const old = await send('push', { token: A, records: [{ ...one, id: 'f2' }], format: 2 });
+    check('format: a lower one is refused, and nothing is saved', [old.status, old.body, (await send('pull', { token: A, since: was.body.seq })).body.records], [409, { error: 'old-format', format: 3 }, []]);
+    check('format: the same or higher may send', [(await send('push', { token: A, records: [one], format: 3 })).status, (await send('push', { token: A, records: [one], format: 4 })).body.format], [200, 4]);
   }
 
   // The wrapped keys, for sharing a new passphrase or recovery key.
   const box = (ct) => ({ iv: 'aXY=', ct });
-  const pulled = async () => (await send('pull', { token: A, since: 1e6 })).body.keys;
+  const pulled = async () => (await send('pull', { token: A, since: 4 })).body.keys;
   check('keys: none yet', [await pulled(), (await send('keys/get', { proof: 'k1' })).body.error], [0, 'no-keys']);
   check('keys: only the owner can put them', (await send('keys/put', { token: B, proof: 'k1', base: 0, ...box('YQ==') })).status, 403);
   const v1 = await send('keys/put', { token: A, proof: 'k1', base: 0, ...box('YQ==') });
@@ -884,14 +945,21 @@ async function serverChecks(label, send, { clock = false, setCode = null } = {})
   check('keys: a device that is behind is told', [old.status, old.body], [409, { error: 'keys-changed', at: v2.body.at }]);
   check('keys: and changes nothing', (await send('keys/get', { proof: 'k1' })).body.ct, 'Yg==');
   check('keys: bad text refused', (await send('keys/put', { token: A, proof: 'k1', base: v2.body.at, ...box('no good!') })).status, 400);
+  if (setAhead) {
+    await setAhead(-3600000);
+    const slow = await send('keys/put', { token: A, proof: 'k1', base: v2.body.at, ...box('Yg==') });
+    check('keys: each version is later, even once its clock is put back', slow.body.at > v2.body.at, true);
+    await setAhead(0);
+  }
   check('keys: a version is needed', (await send('keys/put', { token: A, proof: 'k1', ...box('YQ==') })).status, 400);
 
   // Taking the server back when no device can open Bearings.
   if (setCode) {
     const code = 'ABCD-EFGH-JKMN-PQRS-TVWX-YZ01';
     check('take back: nothing without a code', (await send('free', { code })).body.error, 'no-code');
-    await setCode('short');
-    check('take back: a short code does not count', (await send('free', { code: 'short' })).body.error, 'no-code');
+    const short = 'ABCD-EFGH-JKMN-PQRS'; // one letter less than counts
+    await setCode(short);
+    check('take back: a short code does not count', [short.length, (await send('free', { code: short })).body.error], [RESET_CODE_MIN - 1, 'no-code']);
     await setCode(` ${code}\n`);
     check('take back: wrong code', [(await send('free', { code: 'X'.repeat(29) })).body.error, (await send('free', {})).status], ['wrong-code', 400]);
     check('take back: a wrong code erases nothing', (await send('pull', { token: A, since: 0 })).body.records.length, PAGE);
@@ -906,14 +974,27 @@ async function serverChecks(label, send, { clock = false, setCode = null } = {})
     await setCode('');
   }
 
-  await send('keys/put', { token: A, proof: 'k1', base: await pulled(), ...box('YQ==') });
+  // The app sends up to 4 MB at once, and one record can be a million letters long.
+  const long = 'A'.repeat(1_000_000);
+  const five = (ct) => ['a', 'b', 'c', 'd', 'e'].map((x) => ({ ...rec(`long-${x}`), ct }));
+  check('long records fit, five at once', (await send('push', { token: A, records: five(long) })).status, 200);
+  check('a longer one is refused', (await send('push', { token: A, records: [{ ...rec('long-a'), ct: `${long}A` }] })).body.error, 'bad-records');
+  check('more than 8 MB at once is refused', (await send('push', { token: A, records: [...five(long), ...five(long)] })).body.error, 'too-big');
+  await send('push', { token: A, records: five('YQ==') });
+
+  const kept = await send('keys/put', { token: A, proof: 'k1', base: await pulled(), ...box('YQ==') });
+  await send('link', { token: A, proof: 'p6', iv: 'aXY=', ct: 'Ym94' });
   check('only the owner can erase', (await send('reset', { token: B })).status, 403);
   check('erase', (await send('reset', { token: A })).body.ok, true);
   check('erased server is unclaimed', (await send('pull', { token: A, since: 0 })).body.error, 'unclaimed');
   check('erasing takes the keys too', (await send('keys/get', { proof: 'k1' })).body.error, 'no-keys');
+  check('erasing ends a code that was waiting', (await send('link/claim', { proof: 'p6' })).body.error, 'no-link');
   const fresh = await send('claim', { token: B });
   const after = await send('pull', { token: B, since: 0 });
   check('after erasing, a new start', [fresh.status, fresh.body.epoch !== first.body.epoch, after.body.records, after.body.seq >= PAGE + 6], [200, true, [], true]);
+  // Or a device that was away through the erase would take the new keys for ones it has seen.
+  await new Promise((r) => { setTimeout(r, 5); });
+  check('after erasing, the keys start past where they were', (await send('keys/put', { token: B, proof: 'k1', base: 0, ...box('YQ==') })).body.at > kept.body.at, true);
   await send('reset', { token: B });
 }
 
@@ -921,6 +1002,51 @@ async function sendTo(db, route, body, now, method = 'POST', more = {}) {
   const req = new Request(`https://sync.test/sync/${route}`, { method, body: method === 'POST' ? JSON.stringify(body) : undefined });
   const res = await handle(req, db, now, more);
   return { status: res.status, body: await res.json() };
+}
+
+/* ---------- The page itself, and what has to be the same in several files ---------- */
+
+async function fileChecks() {
+  const text = async (path) => (await fetch(path, { cache: 'no-store' })).text();
+  const page = async (path) => new DOMParser().parseFromString(await text(path), 'text/html');
+  const rulesOf = (doc) => [...doc.querySelectorAll('meta[http-equiv="Content-Security-Policy"]')].map((m) => m.content.split(';').map((r) => r.trim()).filter(Boolean).sort());
+
+  // What the page may load and where it may send things. Loosened, a mistake elsewhere could send what's
+  // in Bearings to anyone. Change this list only when the rules themselves are meant to change.
+  const index = await page('index.html');
+  eq('content rules: exactly these', rulesOf(index), [[
+    "default-src 'self'",
+    "script-src 'self'",
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data: blob:",
+    `connect-src 'self' ${new URL(LIVE_SYNC_URL).origin} https://www.googleapis.com https://oauth2.googleapis.com`,
+    "font-src 'self'",
+    "object-src 'none'",
+    "base-uri 'none'",
+    "form-action 'none'",
+    "manifest-src 'self'",
+    "worker-src 'self'",
+    "frame-src 'none'",
+  ].sort()]);
+  // They only count for what comes after them.
+  eq('content rules: before anything is loaded', [...index.head.children].slice(0, 2).map((x) => x.httpEquiv || x.getAttribute('charset')), ['utf-8', 'Content-Security-Policy']);
+  eq('no script written in the page', [...index.scripts].map((s) => [s.getAttribute('src'), s.textContent.trim()]), [['js/app.js', '']]);
+  const back = await page('oauth.html');
+  eq('content rules of the page Google comes back to', rulesOf(back), [["base-uri 'none'", "default-src 'none'", "form-action 'none'", "script-src 'self'", "style-src 'self'"]]);
+  eq('neither page says where it was opened from', [index, back].map((d) => d.querySelector('meta[name="referrer"]')?.content), ['no-referrer', 'no-referrer']);
+
+  // Week also leads to Month and Year, and Magnetism to Plans.
+  eq('the menu leads to every screen', [...index.querySelectorAll('a.nav')].map((a) => [a.dataset.nav, a.getAttribute('href')]),
+    ['today', 'week', 'tasks', 'money', 'magnetism', 'records', 'categories', 'settings'].map((x) => [x, `#${x}`]));
+
+  // A kind of record the server doesn't know is refused, and never reaches the other devices.
+  const standIn = /^STORES = \{(.*?)\}/m.exec(await text('tools/sync_standin.py'))[1].match(/\w+/g);
+  eq('the sync server and its stand-in know every kind of record', [[...SERVER_STORES].sort(), standIn.sort()], [[...STORES].sort(), [...STORES].sort()]);
+
+  // Notifications arrive while Bearings is closed. sw.js then reads the key js/notify.js left there.
+  const [worker, notify] = [await text('sw.js'), await text('js/notify.js')];
+  const names = [/indexedDB\.open\('([^']+)', (\d+)\)/.exec(worker)?.slice(1), [/const LOCAL = '([^']+)'/.exec(notify)?.[1], /indexedDB\.open\(LOCAL, (\d+)\)/.exec(notify)?.[1]]];
+  eq('notifications: both parts keep the key in the same place', names, [['bearings-notify', '1'], ['bearings-notify', '1']]);
 }
 
 async function sendToStandIn(route, body) {
@@ -1367,8 +1493,21 @@ eq('an untouched next copy can go; a changed, done or deleted one stays', [
   eq('either way round gives the same settings', sameRecord(mergeSettings(laptop, phone), both), true);
   eq('the same setting on both: the later change wins', mergeSettings({ ...phone, checkIn: 480, at: { ...phone.at, checkIn: 250 } }, phone).checkIn, 480);
   eq('once merged, merging again changes nothing', [sameRecord(mergeSettings(phone, both), both), sameRecord(mergeSettings(both, laptop), both)], [true, true]);
-  const old = { id: 'settings', checkIn: 360, google: true, updatedAt: 500 };
-  eq('settings saved before per-setting times go by the record time', [mergeSettings(old, phone).checkIn, mergeSettings(old, phone).google, mergeSettings(old, { ...phone, at: { ...phone.at, checkIn: 600 } }).checkIn], [360, true, 420]);
+  const old = { id: 'settings', checkIn: 390, google: true, updatedAt: 500 };
+  eq('settings saved before per-setting times go by the record time', [mergeSettings(old, phone).checkIn, mergeSettings(old, phone).google, mergeSettings(old, { ...phone, at: { ...phone.at, checkIn: 600 } }).checkIn], [390, true, 420]);
+  // One that was never changed doesn't undo a change, however late the record it's in was saved.
+  const untouched = { id: 'settings', checkIn: 360, lockAfter: 5, updatedAt: 900, at: { lockAfter: 900 } };
+  const won = mergeSettings(untouched, { ...phone, lockAfter: 15 });
+  eq('a setting never changed gives way to a change', [won.checkIn, won.lockAfter, mergeSettings({ id: 'settings', checkIn: 360, updatedAt: 900 }, phone).checkIn], [420, 5, 420]);
+  eq('and the change counts as later on version 38 too', won.at.checkIn, 901);
+  eq('the highest format counts, whichever settings were saved later', [mergeSettings({ ...phone, format: 2 }, laptop).format, mergeSettings({ ...phone, format: 2 }, { ...laptop, format: 3 }).format, mergeSettings({ ...phone, format: 'x' }, laptop).format, 'format' in mergeSettings(phone, laptop)], [2, 3, 1, false]);
+  // Every pair of these gives the same either way round, and stays put when merged with either again.
+  const kinds = [base, phone, laptop, old, untouched, { id: 'settings', updatedAt: 700 }, { ...untouched, checkIn: 333 }, { ...untouched, checkIn: 334, at: {} }, { ...untouched, at: { checkIn: 0, lockAfter: 1 } }];
+  const off = kinds.flatMap((a, i) => kinds.map((b, j) => {
+    const m = mergeSettings(a, b);
+    return sameRecord(m, mergeSettings(b, a)) && sameRecord(m, mergeSettings(m, a)) && sameRecord(m, mergeSettings(b, m)) ? '' : `${i} with ${j}`;
+  })).filter(Boolean);
+  eq('settings merge the same way round and round', off, []);
   eq('a tie goes the same way on both devices', [mergeSettings({ id: 's', a: 1, updatedAt: 9 }, { id: 's', a: 2, updatedAt: 9 }).a, mergeSettings({ id: 's', a: 2, updatedAt: 9 }, { id: 's', a: 1, updatedAt: 9 }).a], [2, 2]);
 }
 
@@ -1403,6 +1542,10 @@ eq('an untouched next copy can go; a changed, done or deleted one stays', [
   eq('school breaks that can\'t be read are turned down', ['Winter break', '2026-02-30 Oops', '2026-12-24', '2027-01-04 to 2026-12-24 Back', '2026-01-01 to 2027-01-01 Year', '2026-12-24 2027-01-04 Break', '2026-12-24 to January 4 Break', '2026-12-24 to 2027-02-31 Break', '13/1/2026 Break', `2026-12-24 ${'x'.repeat(61)}`, '2026-12-245 Break', '2026-12-24 (Thu) to 2027-01-04 Break', '12/24/2026 & 12/25/2026 Closed', '2026-11-23 - 27 Fall', '11/23/2026 - Nov 27 Fall', '12/24/2026 thru 1/4 Break', '2026-12-24 - Jan 4th Break', '2026-12-24 and 12/25 Closed'].map((t) => !!parseSchoolDays(t).error && !parseSchoolDays(t).days.length), Array(18).fill(true));
   eq('names with numbers in them are fine', parseSchoolDays('2027-03-12 1/2 day\n2027-03-13 - 5th grade day\n2026-12-23 -> 2027-01-02 2026-27 break\n2026-09-11 Patriot Day 9/11\n2026-12-19 to 2027-01-03 Winter, back 1/4\n2027-02-01 - 2 hour delay').days.map((d) => d.slice(1)), [['2026-09-11', 'Patriot Day 9/11'], ['2027-01-03', 'Winter, back 1/4'], ['2027-01-02', '2026-27 break'], ['2027-02-01', '2 hour delay'], ['2027-03-12', '1/2 day'], ['2027-03-13', '5th grade day']]);
   eq('nothing typed clears them', parseSchoolDays(' \n '), { days: [], error: '' });
+  const [a, b, c, x] = ['a', 'b', 'c', 'x'].map((n, i) => [`2027-01-0${i + 1}`, `2027-01-0${i + 1}`, n]);
+  eq('added and taken out here, on top of what was saved since', breaksOnTop([a, b], [x, a], [a, b, c]), [a, c, x]);
+  eq('taken out there, it stays out', breaksOnTop([a, b], [a, b, x], [b]), [b, x]);
+  eq('added in both places, it\'s there once', [breaksOnTop([], [a], [a]), breaksOnTop([a], [], [a])], [[a], []]);
   eq('damaged school breaks are left out', goodBreaks([['2026-12-24', '2027-01-04', 'Ok'], ['x', 'y', 'z'], null, ['2026-12-24', '9999-01-04', 'Long'], ['2026-12-24', '2026-12-24', ''], 'no']), [['2026-12-24', '2027-01-04', 'Ok']]);
   useSchoolDays(typed.days);
   eq('federal holidays by rule, 2026', ['2026-01-19', '2026-02-16', '2026-05-25', '2026-09-07', '2026-10-12', '2026-11-26'].map((d) => names(d)[0]),
@@ -1741,6 +1884,21 @@ async function notifyServerChecks() {
   eq('the dialog saves over the record as it is now', latest({ id: 't1', title: 'Renew passport' }, find), now);
   eq('saving brings back one deleted meanwhile', latest({ id: 't1' }, () => ({ ...now, deleted: true })), now);
   eq('a new record stays as it is', [latest(null, find), latest({ title: 'x' }, find)], [null, { title: 'x' }]);
+
+  // The other forms: only what was changed in the form goes over it.
+  const was = { id: 'a1', name: 'Bank', balance: { amount: 5, by: 'hand' }, fileKeys: [], note: '', updatedAt: 1 };
+  const since = { ...was, balance: { amount: 9, by: 'file' }, fileKeys: ['x'], updatedAt: 2 };
+  eq('what was changed in the form goes on top of what was saved since', changedHere(was, { ...was, name: 'My bank' }, since), { ...since, name: 'My bank' });
+  eq('changed in both places: the form\'s stays', changedHere(was, { ...was, balance: { amount: 7, by: 'hand' } }, since).balance, { amount: 7, by: 'hand' });
+  eq('left empty is not a change', changedHere({ id: 'a1' }, { id: 'a1', note: '', paid: false, share: null }, { id: 'a1', note: 'New', paid: true, share: 5 }), { id: 'a1', note: 'New', paid: true, share: 5 });
+  eq('emptied in the form is one', changedHere({ id: 'a1', note: 'Old', by: 3 }, { id: 'a1', note: '' }, { id: 'a1', note: 'Old', by: 3, name: 'x' }), { id: 'a1', note: '', name: 'x' });
+  eq('a nought is not the same as empty', changedHere({ amount: null }, { amount: 0 }, { amount: null }), { amount: 0 });
+  eq('deleted from the form, it is deleted as it is now', changedHere(was, { ...was, deleted: true }, since), { ...since, deleted: true });
+  eq('a field made of parts: each on its own', changedHere({ fields: { a: '1', b: '2', c: '3' } }, { fields: { a: '9', b: '2' } }, { fields: { a: '1', b: '8', c: '3', d: '4' } }, ['fields']), { fields: { a: '9', b: '8', d: '4' } });
+  const months = (was, next, cur) => changedHere({ budgets: was }, { budgets: next }, { budgets: cur }, ['budgets']).budgets;
+  eq('a part left at none is one: no budget from that month on', months({ '2026-01': 5 }, { '2026-01': 5, '2026-03': null }, { '2026-01': 5, '2026-02': 7 }), { '2026-01': 5, '2026-02': 7, '2026-03': null });
+  eq('and taking that out again is a change', months({ '2026-03': null }, { '2026-02': 6 }, { '2026-03': null }), { '2026-02': 6 });
+  eq('a part left empty is not one', changedHere({ fields: {} }, { fields: { a: '' } }, { fields: { a: 'New' } }, ['fields']), { fields: { a: 'New' } });
 } // end overnight: stale editors
 
 { // overnight: sync skipped
@@ -1847,6 +2005,12 @@ async function notifyServerChecks() {
   eq('mend: new damage looks again', mend(later, ['tasks:a']).cursor, 0);
   eq('mend: all well forgets it', mend(later, []).mended, null);
   eq('mend: sync off does nothing', mend({ on: false, cursor: 3 }, ['tasks:a']).cursor, 3);
+  const at = (seq, id, iv = `iv-${id}`) => ({ s: 'tasks', id, iv, seq });
+  const mark = { seq: 9, k: 'tasks:x', iv: 'iv-x' };
+  const back = (records, more, m = mark) => wentBack({ cursor: 9, mark: m }, records, more);
+  eq('sync: the last record it read is where it was, or moved on with a change', [back([at(9, 'x')]), back([at(9, 'x'), at(10, 'y')]), back([at(10, 'y'), at(11, 'x', 'new')]), back([at(10, 'y')], true)], [false, false, false, false]);
+  eq('sync: anything else there means the server was put back', [back([at(9, 'y')]), back([at(9, 'x', 'new')]), back([at(10, 'y')]), back([]), back([at(11, 'x')])], [true, true, true, true, true]);
+  eq('sync: without that record it goes on as before', [back([at(9, 'y')], false, null), back([at(9, 'y')], false, { ...mark, seq: 8 }), wentBack({ cursor: 0, mark }, [])], [false, false, false]);
   eq('sync: notices when it is ahead of the server', [isAhead(3000, 12), isAhead(12, 12), isAhead(12, 13), isAhead(12, undefined)], [true, false, false, false]);
 
   // A good copy of damaged settings wins over the starting ones, but not over a change made since.
@@ -1962,6 +2126,14 @@ async function notifyServerChecks() {
 
   eq('keys: nothing to share before a change', keys.toShare(vault('p0', 'r0')), null);
   eq('keys: only what was changed is shared', [keys.toShare(vault('p1', 'r0', 10)).pass.at, keys.toShare(vault('p1', 'r0', 10)).recovery], [10, null]);
+  {
+    // Wrapped keys that can't be right are never taken in, or the ones that work would be gone.
+    const whole = vault('p0', 'r0');
+    const rounds = (n) => ({ ...whole, kdf: { ...whole.kdf, rounds: n } });
+    const parts = { whole, 'no passphrase part': { ...whole, byPass: undefined }, 'no recovery part': { ...whole, byRecovery: undefined }, 'half a recovery part': { ...whole, byRecovery: { iv: 'iv' } },
+      'quick to guess': rounds(99999), 'just enough': rounds(100000), 'the most': rounds(10000000), 'would take hours': rounds(10000001), 'not whole': rounds(600000.5) };
+    eq('keys: which wrapped keys can be right', Object.keys(parts).filter((k) => keys.isVault(parts[k])), ['whole', 'just enough', 'the most']);
+  }
   let m = merge(vault('p0', 'r0'), vault('p1', 'r9', 10));
   eq('keys: a new passphrase arrives, the recovery key stays', [has(m.next), m.took, m.ahead], [['p1', 's-p1', 'r0'], { pass: true, recovery: false }, false]);
   eq('keys: Face ID stays on its device', m.next.device, { wrapped: 'mine' });
@@ -1976,10 +2148,16 @@ async function notifyServerChecks() {
   const x = vault('pX', 'r0', 10);
   const y = vault('pY', 'r0', 10);
   eq('keys: a tie ends the same on both', [has(merge(x, y).next)[0], has(merge(y, x).next)[0]], ['pY', 'pY']);
+  const rx = vault('p0', 'rX', 0, 10);
+  const ry = vault('p0', 'rY', 0, 10);
+  eq('keys: a tie of recovery keys too', [has(merge(rx, ry).next)[2], has(merge(ry, rx).next)[2]], ['rY', 'rY']);
   m = merge(a, a);
   eq('keys: the same keys change nothing', [has(m.next), m.took, m.ahead], [has(a), { pass: false, recovery: false }, false]);
   m = merge(vault('p1', 'r0'), vault('p1', 'r0', 10));
   eq('keys: the same passphrase picks up its time quietly', [m.next.passAt, m.took.pass, m.ahead], [10, false, false]);
+  m = merge(vault('p0', 'r1'), vault('p0', 'r1', 0, 10));
+  eq('keys: so does the same recovery key', [m.next.recAt, m.took.recovery, m.ahead], [10, false, false]);
+  eq('keys: the same ones keep the later time', [merge(vault('p1', 'r1', 20, 20), vault('p1', 'r1', 10, 10)).next, merge(vault('p1', 'r1', 10, 10), vault('p1', 'r1', 20, 20)).next].map((v) => [v.passAt, v.recAt]), [[20, 20], [20, 20]]);
 
   const bad = (part) => keys.mergeKeys(vault('p0', 'r0', 5, 5), part);
   const good = keys.toShare(vault('p1', 'r1', 10, 10));
@@ -2491,14 +2669,17 @@ await idChecks().catch(ran('record id checks'));
 await pushChecks().catch(ran('push checks'));
 await notifyChecks().catch(ran('notification checks'));
 await notifyServerChecks().catch(ran('notification server checks'));
+await fileChecks().catch(ran('file checks'));
 const memory = new MemoryDb();
 let memoryCode = '';
-await serverChecks('server', (route, body, now, method) => sendTo(memory, route, body, now, method, { resetCode: memoryCode }), { clock: true, setCode: (c) => { memoryCode = c; } }).catch(ran('server checks'));
+let memoryAhead = 0;
+await serverChecks('server', (route, body) => sendTo(memory, route, body, Date.now() + memoryAhead, 'POST', { resetCode: memoryCode }), { setAhead: (ms) => { memoryAhead = ms; }, setCode: (c) => { memoryCode = c; } }).catch(ran('server checks'));
+eq('server: requests must be POST', (await sendTo(memory, 'pull', null, undefined, 'GET')).status, 405);
 // ?server also checks the stand-in; ?server=live the real server. Both have to be unclaimed
 // (nobody using them yet), and both end erased.
 const target = new URLSearchParams(location.search).get('server');
 if (target === 'live') await serverChecks('live server', sendToLive).catch(ran('live server checks'));
-else if (target !== null) await serverChecks('stand-in', sendToStandIn, { setCode: (code) => sendToStandIn('free/code', { code }) }).catch(ran('stand-in checks'));
+else if (target !== null) await serverChecks('stand-in', sendToStandIn, { setAhead: (ms) => sendToStandIn('clock', { ahead: ms }), setCode: (code) => sendToStandIn('free/code', { code }) }).catch(ran('stand-in checks'));
 const failed = results.filter((r) => !r.ok);
 document.title = failed.length ? `FAIL ${failed.length} of ${results.length}` : `PASS ${results.length}`;
 document.getElementById('summary').textContent = failed.length

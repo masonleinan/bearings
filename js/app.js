@@ -15,16 +15,21 @@ import * as plans from './views/tree.js';
 import * as records from './views/records.js';
 import * as settings from './views/settings.js';
 import * as gate from './views/lock.js';
-import { init, subscribe, getStatus, lock, onLockElsewhere, state } from './store.js';
+import { init, subscribe, getStatus, lock, onLockElsewhere, onSwapped, allSaved, behind, state, Problem } from './store.js';
+import { onTaken } from './db.js';
 import * as sync from './sync.js';
 import * as google from './google.js';
 import * as notify from './notify.js';
 import {
-  esc, runAction, setRenderer, takePendingFocus, dialog, closeDialog, requestClose, keepEditing, isDirty, parkDialog, unparkDialog,
+  esc, onAction, runAction, setRenderer, takePendingFocus, dialog, closeDialog, requestClose, keepEditing, isDirty, parkDialog, unparkDialog, dropParked, isParked,
   toast, clearToast, setOnProblem, sayProblem, focusKey,
 } from './ui.js';
 import { arrive, onTrip } from './jump.js';
+import { unsaved, forgetAll } from './aside.js';
 import { icon } from './icons.js';
+import { BEHIND, BEHIND_HELD } from './format.js';
+import { halfTyped } from './views/quickadd.js';
+import { keepUpToDate, isHeld } from './update.js';
 import { todayKey, nowMinutes } from './dates.js';
 import { useSchoolDays } from './holidays.js';
 
@@ -54,6 +59,7 @@ function renderGate() {
   gate.after(main);
   document.title = 'Bearings';
   current = 'gate';
+  startAgain();
 }
 
 // One saved thing in a shape Bearings can't read mustn't keep you out of the rest: the other screens,
@@ -67,9 +73,32 @@ function brokenScreen(name, err) {
   </section>`;
 }
 
+// Lets Bearings open offline and install to the home screen (needs https or localhost), and takes in new
+// versions. A page starts again with a new one only while it's locked with nothing typed or put aside.
+const putAside = () => isParked() || unsaved().length > 0 || halfTyped();
+const startAgain = keepUpToDate(() => ['locked', 'setup'].includes(getStatus()) && gate.resting() && !putAside(), allSaved, () => {
+  if (getStatus() !== 'loading' && !gate.active() && !dlg.open && !inUse()) render();
+});
+
 let askedToPersist = false;
 
+// One redraw at a time. Taking a box with something typed in it off the page can save it, which asks for a
+// redraw in the middle of this one: that one comes after.
+let drawing = false;
+let drawAgain = false;
 function render() {
+  drawAgain = drawing;
+  if (drawing) return;
+  drawing = true;
+  try {
+    draw();
+  } finally {
+    drawing = false;
+  }
+  if (drawAgain) render();
+}
+
+function draw() {
   if (getStatus() === 'loading') return;
   useSchoolDays(gate.active() ? null : state.settings.schoolDays);
   if (gate.active()) return renderGate();
@@ -94,6 +123,9 @@ function render() {
   } catch (err) {
     console.error(err);
     main.innerHTML = brokenScreen(name, err);
+  }
+  if (behind()) {
+    main.insertAdjacentHTML('afterbegin', `<div class="link-line" id="behind" role="status"><span>${esc(isHeld() ? BEHIND_HELD : BEHIND)}</span><button class="btn" data-action="reload">Reload</button></div>`);
   }
   try {
     keepUp(); // reminder tasks for bills and planned expenses
@@ -121,6 +153,8 @@ function render() {
   if (unlocked && unparkDialog()) toast('Picked up where you left off');
   arrive();
 }
+
+onAction('reload', () => allSaved().then(() => location.reload()));
 
 /* ---------- Events ---------- */
 
@@ -219,13 +253,43 @@ window.addEventListener('pageshow', lockIfIdle);
 // Lock now locks Bearings in every tab and window on this device.
 onLockElsewhere(() => { if (getStatus() === 'open' && !gate.active()) setAsideAndLock(); });
 
-// Whether a field is in use that a redraw would disturb. The quick add box keeps the cursor after each
-// add, so an empty one doesn't count, except on a phone, where a redraw could close the keyboard.
+// Another tab put another Bearings here: what's half typed is for the old one.
+onSwapped(() => {
+  closeDialog();
+  dropParked();
+  forgetAll();
+});
+
+// Whether a field is in use that a redraw would disturb, or has something typed in it that isn't saved.
+// The quick add box keeps the cursor after each add, so an empty one doesn't count, except on a phone,
+// where a redraw could close the keyboard.
 const inUse = () => {
+  // These two are drawn again with what was typed in them.
+  const typed = [...main.querySelectorAll('input:not([type="checkbox"], [type="radio"], [type="file"], #quick-input, #tree-find), textarea')];
+  if (typed.some((el) => el.value !== el.defaultValue)) return true;
   const a = document.activeElement;
   if (!a || !main.contains(a) || !a.matches('input, select, textarea')) return false;
   return !(a.id === 'quick-input' && !a.value && !matchMedia('(pointer: coarse)').matches);
 };
+
+// A newer Bearings in another tab has to change the storage first, and waits until this page lets go of it.
+// So whatever is half typed here can still be finished and saved.
+const halfDone = () => (gate.active() ? !gate.resting() || putAside() : isDirty() || inUse() || unsaved().length > 0 || halfTyped());
+onTaken((go) => {
+  if (halfDone()) {
+    const id = gate.active() || isDirty() || inUse() ? null : unsaved()[0];
+    const left = id && [...state.life, ...state.tasks].find((r) => r.id === id);
+    const what = left ? `"${left.title || left.name}" has changes you didn't save. Open it and save or close it`
+      : !gate.active() && !isDirty() && !inUse() && halfTyped() ? 'Add or clear the line in the quick add box' : 'Save or close what you have open here';
+    sayProblem(new Problem(`A newer Bearings is waiting in another tab. ${what}, and it carries on.`));
+  }
+  const look = async () => {
+    if (!halfDone()) await allSaved();
+    if (halfDone()) return void setTimeout(look, 500);
+    go();
+  };
+  look();
+});
 
 // Keep "now" current on the screens that show it, without disturbing typing.
 setInterval(() => {
@@ -236,7 +300,9 @@ setInterval(() => {
 
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState !== 'visible' || lockIfIdle()) return;
-  if (!gate.active() && !dlg.open) render();
+  if (gate.active() || dlg.open) return;
+  if (inUse()) late = true; // half typed: once that's done
+  else render();
 });
 
 window.addEventListener('hashchange', render);
@@ -247,7 +313,17 @@ setOnProblem((err) => {
   console.error(err);
   if (getStatus() === 'open') sayProblem(err);
 });
-subscribe(render);
+// What another tab or device changed can wait until nothing is being typed; what's done here can't.
+let late = false;
+subscribe((outside) => {
+  late = !!outside && !gate.active() && current !== 'gate' && inUse();
+  if (!late) render();
+});
+main.addEventListener('focusout', () => setTimeout(() => {
+  if (!late || gate.active() || inUse()) return;
+  late = false;
+  render();
+}));
 
 // Settings shows how sync is going. Redraw it when that changes, unless something there is in use.
 let syncText = '';
@@ -298,8 +374,3 @@ init()
       <p class="lede">${esc(err?.message || String(err))}</p>
       <p>Private browsing windows can block storage. Try a normal window.</p></section>`;
   });
-
-// Lets Bearings open offline and install to the home screen (needs https or localhost).
-if ('serviceWorker' in navigator && window.isSecureContext) {
-  navigator.serviceWorker.register('sw.js').catch(() => {});
-}

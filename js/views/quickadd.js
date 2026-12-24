@@ -22,6 +22,7 @@ import { readQuick, readingKey, sayReading, asTyped, asKind, atTime, unfit, toTa
 //   time     the time picked for a day, in minutes; timing: its field is open
 const blank = () => ({ text: '', literal: false, pick: null, kind: null, time: null, timing: false });
 let draft = blank();
+export const halfTyped = () => !!draft.text.trim();
 let into = null; // the category the screen is showing, for lines that don't name one
 let shown = null; // what the box last said it would add: { line, key }
 let untyped = true; // nothing has been typed since the last add, so Ctrl+Z in the empty box undoes that

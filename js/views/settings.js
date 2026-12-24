@@ -3,7 +3,7 @@
 
 import {
   state, lockEverywhere, checkPassphrase, saveSettings, deviceUnlockOn, turnOnDeviceUnlock, turnOffDeviceUnlock,
-  changePassphrase, newRecoveryKey, makeBackup, readBackup, restoreBackup, keyTimes,
+  changePassphrase, newRecoveryKey, makeBackup, readBackup, restoreBackup, keyTimes, behind,
 } from '../store.js';
 import { deviceName, deviceUnlockPossible, newResetCode } from '../crypto.js';
 import { esc, onAction, openDialog, closeDialog, closeFor, toast, saveFile, readFile, errorText, busy, setError, rerender } from '../ui.js';
@@ -16,8 +16,10 @@ import * as sync from '../sync.js';
 import * as google from '../google.js';
 import { cleanDomain } from '../alerts.js';
 import { cleanLabel } from '../school.js';
-import { parseSchoolDays, schoolDaysText, goodBreaks } from '../holidays.js';
+import { parseSchoolDays, schoolDaysText, goodBreaks, breaksOnTop } from '../holidays.js';
 import * as notify from '../notify.js';
+import { updateLine } from '../update.js';
+import { changedHere } from '../merge.js';
 
 const LOCK_AFTER = [1, 5, 15, 30, 60];
 const minutesLabel = (m) => (m === 60 ? '1 hour' : m === 1 ? '1 minute' : `${m} minutes`);
@@ -48,10 +50,10 @@ function backupLine() {
 
 function syncBlock() {
   if (!sync.available()) return '';
-  const { on, problem } = sync.status();
+  const { on, problem, refused } = sync.status();
   return `<section class="block">
       <h2>Sync</h2>
-      <p class="set-note ${problem ? 'is-warn' : ''}" id="sync-state">${esc(sync.describe())}</p>
+      <p class="set-note ${problem || refused.length ? 'is-warn' : ''}" id="sync-state">${esc(sync.describe())}</p>
       <ul class="set-list">
         ${on
           ? `${row('Sync now', 'Bearings syncs on its own. This checks for changes right away.',
@@ -304,6 +306,7 @@ export function render() {
 
     <section class="block">
       <h2>This device</h2>
+      ${updateLine() ? `<p class="set-note is-warn" id="update-state">${esc(updateLine())}</p>` : ''}
       <ul class="set-list">
         ${row('Erase Bearings', "Deletes everything Bearings saved on this device. Backups you downloaded aren't touched.",
           `<button class="btn danger" data-action="set-erase">Erase...</button>`)}
@@ -468,7 +471,7 @@ onAction('set-backup', async (el) => {
     const backup = await makeBackup();
     const saved = await saveFile(`bearings-backup-${todayKey()}.json`, JSON.stringify(backup));
     if (saved) {
-      await saveSettings({ lastBackupAt: Date.now() });
+      if (!behind()) await saveSettings({ lastBackupAt: Date.now() });
       toast('Backup downloaded');
     }
   } catch (err) {
@@ -749,9 +752,12 @@ function bankRow(domain, chosen) {
     </fieldset>`;
 }
 
+let banksWere = {}; // what the form opened with
+
 onAction('set-alerts-on', () => {
   const known = google.banks();
   const accounts = google.alertSettings()?.accounts || {};
+  banksWere = accounts;
   bankRows = 0;
   openDialog(`<form class="editor" data-form="set-alerts-on" novalidate>
     ${dialogHead(google.alertsOn() ? 'Where bank alerts go' : 'Read bank alerts from Gmail?')}
@@ -771,7 +777,7 @@ onAction('alerts-more', (el) => {
 });
 
 onAction('form:set-alerts-on', async (form) => {
-  const accounts = {};
+  let accounts = {};
   for (const r of form.querySelectorAll('.bank-row')) {
     const input = r.querySelector('[data-role="bank"]');
     const typed = input.value.trim();
@@ -790,6 +796,8 @@ onAction('form:set-alerts-on', async (form) => {
     }
     accounts[domain] = account;
   }
+  // A bank added on another device while this was open stays.
+  accounts = changedHere({ banks: banksWere }, { banks: accounts }, { banks: google.alertSettings()?.accounts }, ['banks']).banks || {};
   const was = google.alertsOn();
   const known = google.banks();
   if (!Object.keys(accounts).length) {
@@ -825,7 +833,10 @@ onAction('set-alerts-off', async () => {
   rerender();
 });
 
+let breaksWere = []; // what the form opened with
+
 onAction('set-breaks', () => {
+  breaksWere = state.settings.schoolDays;
   openDialog(`<form class="editor" data-form="set-breaks" novalidate>
     ${dialogHead('School breaks')}
     <label class="field"><span class="label">One a line: the dates, then a name</span>
@@ -841,9 +852,10 @@ onAction('form:set-breaks', async (form) => {
     setError(form, error);
     return form.elements.days.focus();
   }
-  if (await busy(form, 'Saving...', () => saveSettings({ schoolDays: days }))) {
+  const now = breaksOnTop(breaksWere, days, state.settings.schoolDays);
+  if (await busy(form, 'Saving...', () => saveSettings({ schoolDays: now }))) {
     closeDialog();
-    toast(days.length ? 'School breaks saved' : 'School breaks cleared');
+    toast(now.length ? 'School breaks saved' : 'School breaks cleared');
   }
 });
 

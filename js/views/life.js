@@ -2,7 +2,7 @@
 // Practices are pieces too, but they're listed with your plans on Tasks & Planning (tree.js), which is
 // where the weekly question, drift and the plans themselves are.
 
-import { state, save, saveMany, stableId, uid } from '../store.js';
+import { state, save, saveMany, stableId, uid, onTopOf } from '../store.js';
 import {
   ABOUT, LAYERS, STATUSES, RETIRE_REASONS, LIMITS, aboutSection, aboutBySection, magnetism, linksOf, cleanLinks, withHidden, livePieces, activePieces,
   layerOf, layerByKey, statusOf, frameworkError, cleanText, cleanName, updatedWord,
@@ -235,8 +235,9 @@ onAction('about-edit', (el) => {
     const text = cleanText(form.elements.text.value, LIMITS.about);
     if (!rec && !text) return closeDialog();
     await withUndo(async (close) => {
-      if (rec && !text) await save('life', { ...rec, deleted: true });
-      else await save('life', { ...(rec || { id: await stableId('about', a.key), kind: 'about', section: a.key }), text, deleted: false });
+      const base = rec || { id: await stableId('about', a.key) };
+      if (rec && !text) await save('life', onTopOf('life', rec, { ...rec, deleted: true }));
+      else await save('life', onTopOf('life', base, { ...base, kind: 'about', section: a.key, text, deleted: false }));
       close();
       return `${a.title}: ${text ? 'saved' : 'cleared'}`;
     });
@@ -435,7 +436,7 @@ function pieceDialog(f, startIn = 'principles') {
   form.querySelector('[data-role="retire"]')?.addEventListener('click', () => retireDialog(f));
   wireDelete(d.querySelector('[data-role="delete"]'), async () => {
     await withUndo(async (close) => {
-      await save('life', { ...f, deleted: true });
+      await save('life', onTopOf('life', f, { ...f, deleted: true }));
       close();
       return `Deleted ${f.name}`;
     });
@@ -469,7 +470,9 @@ function retireDialog(f) {
     const reason = key === 'other' ? (note || title) : (note ? `${title}: ${note}` : title);
     const n = plansOnFramework(state.life, f.id).length;
     await withUndo(async (close) => {
-      await save('life', { ...f, status: 'retired', retiredFrom: statusOf(f), retiredReason: reason, retiredAt: Date.now(), changedAt: Date.now() });
+      const now = onTopOf('life', f, f);
+      const from = statusOf(now) === 'retired' ? now.retiredFrom : statusOf(now); // another device may have taken it out already
+      await save('life', { ...now, status: 'retired', retiredFrom: from, retiredReason: reason, retiredAt: Date.now(), changedAt: Date.now() });
       close();
       return n ? savedPiece(`Took out ${short(f.name)}`, f, n) : `Took out ${short(f.name)}`;
     });
@@ -511,6 +514,7 @@ onAction('change:fw-import-file', async (input) => {
 });
 
 function importDialog(plan) {
+  const were = new Map(state.life.map((r) => [r.id, r]));
   const pieces = [...plan.add.map((r) => ({ r, isNew: true })), ...plan.update.map((r) => ({ r, isNew: false }))];
   const byLayer = LAYERS.map((l) => ({ l, items: pieces.filter((x) => x.r.layer === l.key) })).filter((g) => g.items.length);
   const changed = plan.update.filter((r) => r.changedAt && plansOnFramework(state.life, r.id).length);
@@ -540,7 +544,7 @@ function importDialog(plan) {
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     if (plan.problems.length) return;
-    const all = [...plan.add, ...plan.update, ...plan.tests];
+    const all = [...plan.add, ...plan.update.map((r) => onTopOf('life', were.get(r.id), r)), ...plan.tests];
     if (!all.length) return closeDialog();
     await withUndo(async (close) => {
       await saveMany('life', all);
@@ -604,7 +608,8 @@ function reflectDialog(piece, week, rec, skippedRec) {
     const note = cleanNote(form.elements.note.value);
     if (!note) return showError(form, 'Write a line, or use Not this week.');
     await withUndo(async (close) => {
-      await save('life', { ...(rec || skippedRec || { kind: 'reflection', week, pieceId: piece.id }), note, skipped: false });
+      const base = rec || skippedRec || { kind: 'reflection', week, pieceId: piece.id };
+      await save('life', onTopOf('life', base, { ...base, note, skipped: false }));
       close();
       toNeeds();
       return 'Saved your note';
@@ -612,7 +617,7 @@ function reflectDialog(piece, week, rec, skippedRec) {
   });
   wireDelete(d.querySelector('[data-role="delete"]'), async () => {
     await withUndo(async (close) => {
-      await save('life', { ...rec, deleted: true });
+      await save('life', onTopOf('life', rec, { ...rec, deleted: true }));
       close();
       return 'Deleted the note';
     });
@@ -701,14 +706,14 @@ function fitDialog({ test = null, piece = null }) {
     if (problem) return showError(form, problem);
     const n = Object.keys(next.marks).length;
     await withUndo(async (close) => {
-      await save('life', { ...(test || { kind: 'test' }), ...next });
+      await save('life', onTopOf('life', test, { ...(test || { kind: 'test' }), ...next }, ['marks']));
       close();
       return test ? 'Saved the test case' : `Saved a test case on ${n === 1 ? '1 piece' : `${n} pieces`}`;
     });
   });
   wireDelete(d.querySelector('[data-role="delete"]'), async () => {
     await withUndo(async (close) => {
-      await save('life', { ...test, deleted: true });
+      await save('life', onTopOf('life', test, { ...test, deleted: true }));
       close();
       return 'Deleted the test case';
     });
