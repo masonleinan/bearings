@@ -12,6 +12,7 @@ import { esc, onAction, toast, rerender } from '../ui.js';
 import { icon } from '../icons.js';
 import { openTaskEditor } from '../editors.js';
 import { withUndo } from '../undo.js';
+import { changeOnce, thisOne, othersStay } from '../repeat.js';
 import { moneyLine } from './afford.js';
 import { tipsAsk } from './cash.js';
 import * as google from '../google.js';
@@ -184,14 +185,16 @@ onAction('google-signin', async (el) => {
 
 /* ---------- Moving missed tasks ---------- */
 
+// A repeating task moves only this once; the next one goes back to its usual time.
+
 onAction('move-later', async (el) => {
   const t = findTask(el.dataset.id);
   if (!t) return;
   const slot = laterToday(state, t, todayKey(), nowMinutes());
   if (!slot) return toast('No free time left today that fits');
   await withUndo(async () => {
-    await save('tasks', { ...t, scheduled: slot });
-    return `Moved to ${fmtTime(slot.start)} today`;
+    await save('tasks', changeOnce(t, { scheduled: slot }));
+    return `Moved${thisOne(t)} to ${fmtTime(slot.start)} today${othersStay(t)}`;
   });
 });
 
@@ -202,8 +205,8 @@ onAction('move-next', async (el) => {
   const slot = nextDaySlot(state, t, today, nowMinutes());
   if (!slot) return toast('No free time in the next two weeks that fits');
   await withUndo(async () => {
-    await save('tasks', { ...t, scheduled: slot });
-    return `Moved to ${dayWord(slot.date, today)} at ${fmtTime(slot.start)}`;
+    await save('tasks', changeOnce(t, { scheduled: slot }));
+    return `Moved${thisOne(t)} to ${dayWord(slot.date, today)} at ${fmtTime(slot.start)}${othersStay(t)}`;
   });
 });
 
@@ -216,7 +219,7 @@ onAction('move-unschedule', async (el) => {
   const t = findTask(el.dataset.id);
   if (!t) return;
   await withUndo(async () => {
-    await save('tasks', { ...t, scheduled: null });
-    return 'Moved to To be scheduled';
+    await save('tasks', changeOnce(t, { scheduled: null }));
+    return `Moved${thisOne(t)} to To be scheduled${othersStay(t)}`;
   });
 });

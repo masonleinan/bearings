@@ -10,7 +10,7 @@ import {
   dueOn, oneOffDays, dayChange, followSeries, withDayChange,
 } from './plan.js';
 import * as cx from './crypto.js';
-import { ruleOf, occursOn, nextOn, addUnits, describeRule, nextTask, monthChoices, untouchedCopy, sameRule } from './repeat.js';
+import { ruleOf, occursOn, nextOn, addUnits, describeRule, nextTask, monthChoices, untouchedCopy, sameRule, changeOnce, usualOf, isMovedOnce } from './repeat.js';
 import { pick, after, mergeSettings, sameRecord } from './merge.js';
 import { handle, MemoryDb, PAGE, LINK_TRIES, RESET_CODE_MIN, nextDue, takeDue, deliver, LATE_LIMIT } from '../server/core.js';
 import { encryptFor, decryptAs, vapidHeader, newVapidKeys, b64url, fromB64url, pushHostOk } from '../server/push.js';
@@ -35,17 +35,26 @@ import {
 import { parseAlert, onlyQuoted, bankOf, vouched, bankDomains, cleanDomain, filterFrom, unentity, reconcile, alreadyThere } from './alerts.js';
 import { senderName, gmailLabelLink, cleanLabel, unreadText } from './school.js';
 import { groupOf, cleanField, recordTitle, spanWord, recordError, recordsIn, historyGaps, historyCheck, gapWord, masked, copied } from './records.js';
-import { cleanText, cleanName, aboutBySection, magnetism, linksOf, cleanLinks, layerOf, statusOf, frameworkError, cleanMarks, testsFor, fitSummary, testError, updatedWord, periodLabel, periodChoices, periodEnded, carriedPeriod, plansAt, planError, planGaps, taskProgress, withPlan, frameworkChanged, changedUnder } from './life.js';
+import { cleanText, cleanName, aboutBySection, magnetism, linksOf, cleanLinks, layerOf, statusOf, frameworkError, cleanMarks, testsFor, fitSummary, testError, updatedWord, periodLabel, periodChoices, periodEnded, carriedPeriod, planError, planGaps, taskProgress, withPlan, frameworkChanged, changedUnder, originsOf, conflictPairs, pieceHome } from './life.js';
 import { moneyPicture, checkPurchase, fitsOn, findPay, suggestWeekly } from './afford.js';
 import { weeklyQuestion, notesFor, routinesFor, stalledPlans, spendingFor, drift, readPiecesImport, planPiecesImport } from './magnetism.js';
+import { needsYou, waitingFor, needWords } from './needs.js';
+import { onTop } from './aside.js';
 import { easter, holidaysOn, holidayLine, useSchoolDays, parseSchoolDays, schoolDaysText, goodBreaks } from './holidays.js';
+import { planTime, timeKey, withMove, moveWords } from './life.js';
+import {
+  SHOW, readWhen, whenParts, whenWords, whenUnder, markWhen, markError, cleanMark, applyChange, plansCount, hitWords, standing, treeStops, pastShown, stopOf, findInTree, treeText, pastWord, servesWords,
+} from './tree.js';
 import { googleLine, syncLine, SYNC_QUIET } from './connection.js';
 import { damagedWords, damagedLine } from './damage.js';
 import * as keys from './keys.js';
 import { mend, isAhead } from './sync.js';
 import { readQuick, sayReading, asKind, asTyped, atTime, unfit, toTask, toEvent, readingKey } from './quick.js';
-import { openTaskEditor } from './editors.js';
-import { closeDialog, esc } from './ui.js';
+import { openTaskEditor, readTask } from './editors.js';
+import { closeDialog, esc, runAction } from './ui.js';
+import { state } from './store.js';
+import { planDialog } from './views/planedit.js';
+import './views/pastedit.js';
 import { leftovers, nonsense } from './quickcheck.js';
 import { LINES, FOUND } from './quick-lines.js';
 import { PEOPLE } from './quick-people.js';
@@ -136,10 +145,59 @@ eq('later today', laterToday(st, task(), MON, 600), { date: MON, start: 900 });
 eq('later today none', laterToday(st, task({ window: { start: 540, end: 840 } }), MON, 600), null);
 eq('next day keeps time when free', nextDaySlot({ events: [], tasks: [] }, task({ scheduled: { date: MON, start: 540 } }), MON, 600),
   { date: '2026-12-08', start: 540 });
-eq('next day after shift, Tue/Thu only', nextDaySlot(st, task({ days: [2, 4], scheduled: { date: MON, start: 540 } }), MON, 600),
+eq('next day around a shift, Tue/Thu only', nextDaySlot(st, task({ days: [2, 4], scheduled: { date: MON, start: 540 } }), MON, 600),
   { date: '2026-12-08', start: 900 });
 eq('next day skips busy task', findFreeSlot({ events: [], tasks: [task({ id: 'x', scheduled: { date: MON, start: 900 }, minutes: 60 })] }, task(), MON, 900),
   { date: MON, start: 960 });
+
+// Where the two buttons on a missed task put it: any hour, until midnight
+{
+  const [TUE, WED] = ['2026-12-08', '2026-12-09'];
+  const block = (date, start, end) => ({ id: `b${date}${start}`, title: 'Busy', repeat: 'once', date, start, end });
+  const day = (...events) => ({ events, tasks: [] });
+  const missed = (start, over = {}) => task({ scheduled: { date: MON, start }, ...over });
+  const at = (slot) => slot && [slot.date, slot.start];
+  const later = (state, t, now, today = MON) => at(laterToday(state, t, today, now));
+  const next = (state, t, now = 1200, today = MON) => at(nextDaySlot(state, t, today, now));
+
+  eq('later today: at 10:30pm there is still time', later(day(), missed(540), 1350), [MON, 1365]);
+  eq('later today: up to midnight, and not past it',
+    [later(day(), missed(540), 1409), later(day(), missed(540), 1410), later(day(), missed(540), 1425)], [[MON, 1410], null, null]);
+  eq('later today: a shorter task still fits at 11:30pm', later(day(), missed(540, { minutes: 15 }), 1410), [MON, 1425]);
+  eq('later today: past midnight, the rest of the new day', later(day(), missed(540), 30, TUE), [TUE, 45]);
+  eq('later today: past midnight, around what is on', later(day(block(TUE, 0, 120)), missed(540), 30, TUE), [TUE, 120]);
+
+  eq('next day: the same time, at any hour', [540, 1080, 1380, 60, 0, 605].map((m) => next(day(), missed(m))[1]), [540, 1080, 1380, 60, 0, 605]);
+  eq('next day: past midnight, it is the day after the new date', next(day(), missed(1080), 30, TUE), [WED, 1080]);
+  eq('next day, taken: later comes first, even when before is closer', next(day(block(TUE, 1065, 1200)), missed(1080)), [TUE, 1200]);
+  eq('next day, taken: the next free time', next(day(block(TUE, 960, 1095)), missed(1080)), [TUE, 1095]);
+  eq('next day, taken: straight after what is on', next(day(block(TUE, 1080, 1110)), missed(1080)), [TUE, 1110]);
+  eq('next day, taken: nothing free later goes before it',
+    [next(day(block(TUE, 1320, 1440)), missed(1380)), next(day(block(TUE, 0, 90)), missed(30))], [[TUE, 1290], [TUE, 90]]);
+  eq('next day, full: the day after, the same way',
+    [next(day(block(TUE, 0, 1440)), missed(1080)), next(day(block(TUE, 0, 1440), block(WED, 960, 1095)), missed(1080))], [[WED, 1080], [WED, 1095]]);
+  eq('next day: none when every day is full', at(nextDaySlot(day(block(TUE, 0, 1440), block(WED, 0, 1440)), missed(1080), MON, 1200, 2)), null);
+  eq('next day: no time yet starts from 9am', next(day(), task()), [TUE, 540]);
+  eq('next day: no time yet, and 9am is taken: after it, not 12am', next(day(block(TUE, 540, 600)), task()), [TUE, 600]);
+
+  const evening = { window: { start: 1080, end: 1200 } };
+  eq("a task's own hours win: later today", [later(day(), missed(1080, evening), 600), later(day(), missed(1080, evening), 1190)], [[MON, 1080], null]);
+  eq("a task's own hours win: next day, taken", next(day(block(TUE, 1080, 1110)), missed(1080, evening)), [TUE, 1110]);
+  eq("a task's own hours win: next day, full", next(day(block(TUE, 1080, 1200)), missed(1080, evening)), [WED, 1080]);
+  eq("a task's own hours win: moved out of them before", next(day(), missed(540, evening)), [TUE, 1080]);
+  eq("a task's own hours that don't start on a quarter hour", next(day(), missed(540, { window: { start: 1090, end: 1120 } })), [TUE, 1090]);
+  eq("a task's own days and due date win", [
+    next(day(), missed(1080, { days: [3] })), next(day(), missed(1080, { deadline: { date: TUE, min: 1020 } })), next(day(), missed(1080, { deadline: { date: MON, min: null } })),
+  ], [[WED, 1080], [TUE, 990], null]);
+
+  const all = Array.from({ length: 96 }, (_, i) => i * 15);
+  eq('the two buttons never offer the same time', all.filter((now) => {
+    const [a, b] = [later(day(), missed(0), now), next(day(), missed(0), now)];
+    return a && b && a[0] === b[0];
+  }), []);
+  const quiet = { ...day(), settings: { quiet: { start: 0, end: 1200 } } };
+  eq('hours saved by an earlier test version are ignored', [later(quiet, missed(540), 600), next(quiet, missed(540))], [[MON, 615], [TUE, 540]]);
+}
 
 // Layout and shading
 eq('lanes', layoutLanes([{ id: 'a', start: 540, end: 600 }, { id: 'b', start: 570, end: 630 }, { id: 'c', start: 600, end: 660 }])
@@ -193,6 +251,117 @@ eq('after done: counted from check-off', nextTask(filter, MON, MON).on, '2026-12
 eq('due date moves with it', nextTask(filter, MON, MON).deadline, { date: '2026-12-19', min: 600 });
 eq('next copy is a new task', ['id', 'doneAt'].map((k) => nextTask({ ...filter, id: 'x', doneAt: 5 }, MON, MON)[k]), [undefined, null]);
 eq('ended repeat has no next', nextTask(task({ repeat: { unit: 'week', every: 1, days: [1], until: '2026-12-10' }, on: MON }), MON, MON), null);
+
+// Moving a repeating task once changes only that one
+{
+  const [TUE, WED, NEXT] = ['2026-12-08', '2026-12-09', '2026-12-14'];
+  const weekly = task({ repeat: { unit: 'week', every: 1, days: [1], until: null, after: 'schedule' }, on: MON, repeatFrom: MON, scheduled: { date: MON, start: 1080 } });
+  const to = (t, date, start) => changeOnce(t, { scheduled: { date, start } });
+  const moved = to(weekly, TUE, 1320);
+  const spot = (t) => t && [t.on, t.scheduled?.date ?? null, t.scheduled?.start ?? null, t.minutes];
+  eq('moved once: this one moves, the next goes back', [moved.scheduled, spot(nextTask(moved, TUE, TUE))], [{ date: TUE, start: 1320 }, [NEXT, NEXT, 1080, 30]]);
+  eq('moved once: the next copy starts clean', 'once' in nextTask(moved, TUE, TUE), false);
+  eq('moved twice: still the first usual time', spot(nextTask(to(moved, WED, 540), WED, WED)), [NEXT, NEXT, 1080, 30]);
+  eq('moved back by hand: nothing left to remember', ['once' in to(moved, MON, 1080), isMovedOnce(moved), isMovedOnce(weekly)], [false, true, false]);
+  eq('resized once: the next has its usual length and start',
+    spot(nextTask(changeOnce(weekly, { minutes: 90, scheduled: { date: MON, start: 1050 } }), MON, MON)), [NEXT, NEXT, 1080, 30]);
+  eq('resized once: its usual length is kept beside it', usualOf(changeOnce(weekly, { minutes: 90 })).minutes, 30);
+  eq('taken off the calendar once: the next has its time', spot(nextTask(changeOnce(weekly, { scheduled: null }), MON, MON)), [NEXT, NEXT, 1080, 30]);
+  eq('given a time once: the next waits for one again', spot(nextTask(to({ ...weekly, scheduled: null }, TUE, 600), TUE, TUE)), [NEXT, null, null, 30]);
+  eq('a one-time task just moves', to(task(), TUE, 600), task({ scheduled: { date: TUE, start: 600 } }));
+  eq('usually the day after it comes up: that stays', spot(nextTask(to({ ...weekly, scheduled: { date: TUE, start: 540 } }, WED, 600), WED, WED)), [NEXT, '2026-12-15', 540, 30]);
+  const daily = { ...weekly, repeat: { unit: 'day', every: 1, until: null, after: 'schedule' } };
+  eq('daily, moved past its next turn', [spot(nextTask(to(daily, TUE, 540), TUE, TUE)), spot(nextTask(to(daily, TUE, 540), MON, MON))],
+    [[TUE, TUE, 1080, 30], [TUE, TUE, 1080, 30]]);
+  eq('weekly, moved past its next turn', spot(nextTask(to(weekly, '2026-12-16', 540), '2026-12-16', '2026-12-16')), ['2026-12-21', '2026-12-21', 1080, 30]);
+  eq('counted from done, moved once', spot(nextTask(to({ ...weekly, repeat: { unit: 'day', every: 10, until: null, after: 'done' } }, WED, 540), WED, WED)), ['2026-12-19', '2026-12-19', 1080, 30]);
+  const monthly = (monthBy, on) => ({ ...weekly, repeat: { unit: 'month', every: 1, until: null, after: 'schedule', monthBy }, on, repeatFrom: on, scheduled: { date: on, start: 1080 } });
+  eq('monthly by date and by weekday, moved once', [
+    spot(nextTask(to(monthly('date', '2027-01-31'), '2027-02-02', 540), '2027-02-02', '2027-02-02')),
+    spot(nextTask(to(monthly('nth', '2026-12-08'), WED, 540), WED, WED)),
+  ], [['2027-02-28', '2027-02-28', 1080, 30], ['2027-01-12', '2027-01-12', 1080, 30]]);
+  eq('moved past its end date: still the last one', nextTask(to({ ...weekly, repeat: { ...weekly.repeat, until: MON } }, TUE, 540), TUE, TUE), null);
+  eq('the due date moves with the day, not with the quick move', nextTask(to({ ...weekly, deadline: { date: WED, min: null } }, TUE, 540), TUE, TUE).deadline, { date: '2026-12-16', min: null });
+  eq('a task that drifted before this stays where it is', spot(nextTask({ ...weekly, scheduled: { date: TUE, start: 1320 } }, TUE, TUE)), [NEXT, '2026-12-15', 1320, 30]);
+  // Version 36 carries `once` along: its next copy is at the moved time, and the one after goes back.
+  const copy36 = { ...moved, on: NEXT, scheduled: { date: '2026-12-15', start: 1320 } };
+  eq('checked off on version 36, then here', spot(nextTask(copy36, '2026-12-15', '2026-12-15')), ['2026-12-21', '2026-12-21', 1080, 30]);
+  eq('changed on version 36 since: that change is taken as meant', spot(nextTask({ ...moved, scheduled: { date: WED, start: 600 } }, WED, WED)), [NEXT, '2026-12-16', 600, 30]);
+
+  // Limits changed after a quick move: the next one never goes to a time they rule out.
+  eq('moved once, usual time outside a new window: the next one waits', spot(nextTask({ ...to(weekly, TUE, 1290), window: { start: 1260, end: 1380 } }, TUE, TUE)), [NEXT, null, null, 30]);
+  eq('moved once, usual time inside a new window: it goes back', spot(nextTask({ ...moved, window: { start: 1080, end: 1380 } }, TUE, TUE)), [NEXT, NEXT, 1080, 30]);
+  eq('moved once, usual day ruled out: the next one waits', spot(nextTask({ ...moved, days: [2] }, TUE, TUE)), [NEXT, null, null, 30]);
+  eq('moved once, usual time after a new due time: the next one waits', spot(nextTask({ ...to(weekly, MON, 540), deadline: { date: MON, min: 720 } }, MON, MON)), [NEXT, null, null, 30]);
+  const april = { ...monthly('date', '2027-04-15'), days: [1, 2, 3, 4, 5] }; // May 15 is a Saturday
+  eq('a day of the month that falls on a weekend: the same moved or not', [nextTask(april, '2027-04-15', '2027-04-15'), nextTask(to(april, '2027-04-16', 540), '2027-04-16', '2027-04-16')].map(spot),
+    [['2027-05-15', '2027-05-15', 1080, 30], ['2027-05-15', '2027-05-15', 1080, 30]]);
+
+  // The full form changes the later ones too, unless it's only this one.
+  const dlg = document.body.appendChild(document.createElement('dialog'));
+  dlg.id = 'dlg';
+  let said; // what the form says about the next one: under the box, and beside the length
+  const form = (t, steps, preset) => {
+    openTaskEditor(t, preset);
+    const el = dlg.querySelector('form');
+    for (const [name, value] of steps) {
+      const i = el.elements[name];
+      if (i.type === 'checkbox') i.checked = value;
+      else i.value = value;
+      for (const type of ['input', 'change']) i.dispatchEvent(new Event(type, { bubbles: true }));
+    }
+    const got = readTask(el, t);
+    const ticked = el.elements.onlyThis?.checked;
+    said = ['once-next', 'once-length'].map((r) => el.querySelector(`[data-role="${r}"]`)?.textContent);
+    closeDialog();
+    return [ticked, got.scheduled?.start, usualOf(got).place, usualOf(got).minutes];
+  };
+  const usual = { day: 0, start: 1080 };
+  eq('full form: a new time is for the later ones too', form(weekly, [['sTime', '09:00']]), [false, 540, { day: 0, start: 540 }, 30]);
+  eq('full form: after a quick move, another change leaves the next one alone', form(moved, [['title', 'Wash']]), [true, 1320, usual, 30]);
+  eq('full form: moved to another day, a new time is still only this one\'s', form(moved, [['sTime', '09:00']]), [true, 540, usual, 30]);
+  eq('full form: moved to another day, a new time for them all', form(moved, [['sTime', '09:00'], ['onlyThis', false]]), [false, 540, { day: 1, start: 540 }, 30]);
+  eq('full form: a new length is for the later ones too', form(weekly, [['minutes', '60']]), [false, 1080, usual, 60]);
+  eq('full form: after a quick move, a new length is only this one\'s, as the box says', form(moved, [['minutes', '60']]), [true, 1320, usual, 30]);
+  eq('full form: after a quick move, a new length for them all', form(moved, [['minutes', '60'], ['onlyThis', false]]), [false, 1320, { day: 1, start: 1320 }, 60]);
+  const resized = changeOnce(weekly, { minutes: 120 });
+  eq('full form: after a resize, the box is ticked and its length is only this one\'s', form(resized, []), [true, 1080, usual, 30]);
+  eq('full form: a resize kept for the later ones', form(resized, [['onlyThis', false]]), [false, 1080, usual, 120]);
+  eq('full form: after a resize, another length is still only this one\'s', form(resized, [['minutes', '60']]), [true, 1080, usual, 30]);
+  eq('full form: after a resize, another length for them all', form(resized, [['minutes', '60'], ['onlyThis', false]]), [false, 1080, usual, 60]);
+  eq('full form: after a resize, a new time does not take the length along', form(resized, [['sTime', '09:00']]), [true, 540, usual, 30]);
+  eq('Pick a time: a new length is only this one\'s too', form(weekly, [['sTime', '09:00'], ['minutes', '60']], { focusSchedule: true }), [true, 540, usual, 30]);
+  eq('full form: a new day to come up on keeps the usual time', form(moved, [['rOn', WED]]), [true, 1320, usual, 30]);
+  eq('full form: only this one, said by hand', form(weekly, [['onlyThis', true], ['sTime', '09:00']]), [true, 540, usual, 30]);
+  eq('full form: a quick move kept for the later ones', form(moved, [['onlyThis', false]]), [false, 1320, { day: 1, start: 1320 }, 30]);
+  eq('Pick a time: only this one', form(weekly, [['sTime', '09:00']], { focusSchedule: true }), [true, 540, usual, 30]);
+  // What it says the next one will do is what the next one does. The form counts from the real today.
+  const says = (t, steps, preset) => { form(t, steps, preset); return said; };
+  const back = 'The next one goes back to Mondays at 6pm, 30 minutes.';
+  const all = 'To change them all, turn off "Only this one" under Schedule.';
+  eq('says: nothing changed', says(weekly, [['title', 'Wash']]), ['The later ones go to Mondays at 6pm, 30 minutes.', 'The later ones take 30 minutes too.']);
+  eq('says: a new time and length for them all', says(weekly, [['sTime', '09:00'], ['minutes', '60']]), ['The later ones change too: Mondays at 9am, 1 hour.', 'The later ones change to 1 hour too.']);
+  eq('says: after a resize, another length', says(resized, [['minutes', '60']]), [back, `Only this one. The next one goes back to 30 minutes. ${all}`]);
+  eq('says: after a resize, unticked', says(resized, [['onlyThis', false]]), ['The later ones change too: Mondays at 6pm, 2 hours.', 'The later ones change to 2 hours too.']);
+  eq('says: moved to another day, a new time', says(moved, [['sTime', '09:00']]), [back, 'The next one takes 30 minutes too.']);
+  eq('says: moved to another day, unticked', says(moved, [['onlyThis', false]]), ['The later ones change too: Tuesdays at 10pm, 30 minutes.', 'The later ones take 30 minutes too.']);
+  eq('says: Pick a time', says(weekly, [['sDate', TUE]], { focusSchedule: true })[0], back);
+  eq('says: usual time ruled out by a new window', says(moved, [['wStart', '21:00'], ['wEnd', '23:00']])[0],
+    "The next one waits in To be scheduled, 30 minutes. Its usual time, Mondays at 6pm, doesn't fit the limits set here.");
+  const monWed = { ...weekly, repeat: { ...weekly.repeat, days: [1, 3] } };
+  eq('says: usual time ruled out on some of its days', says({ ...to(monWed, TUE, 540), days: [2, 3] }, [])[0],
+    "The next one goes back to Mon, Wed at 6pm, 30 minutes, or waits in To be scheduled if that doesn't fit the limits set here.");
+  eq('says: several days, moved on by one for them all', says(to(monWed, TUE, 540), [['onlyThis', false]])[0], 'The later ones change too: Tue, Thu at 9am, 30 minutes.');
+  eq('says: a repeat with no weekday of its own', [says(to(monthly('date', '2026-12-15'), '2026-12-16', 540), []), says(to(monthly('date', '2026-12-15'), '2026-12-16', 540), [['onlyThis', false]])].map((s) => s[0]),
+    ['The next one goes back to 6pm on the day it comes up, 30 minutes.', 'The later ones change too: 9am the day after each comes up, 30 minutes.']);
+  eq('says: scheduled before the day it comes up', says(to(weekly, '2026-12-06', 540), [['onlyThis', false]])[0],
+    'The later ones change too: Sundays at 9am, 30 minutes, or wait in To be scheduled if that day has gone by.');
+  eq('says: usually in To be scheduled', [says(to({ ...weekly, scheduled: null }, TUE, 600), [])[0], says({ ...weekly, scheduled: null }, [])[0]],
+    ['The next one waits in To be scheduled, 30 minutes.', 'The later ones wait in To be scheduled, 30 minutes.']);
+  eq('says: nothing when there is no next one', [says(moved, [['hasRepeat', false]]), says(moved, [['rUntil', TUE]]), says({ ...moved, doneAt: 5 }, [])], [['', ''], ['', ''], ['', '']]);
+  eq('full form: a task that does not repeat has no such choice', form(task({ scheduled: { date: TUE, start: 600 } }), [])[0], undefined);
+  dlg.remove();
+}
 
 // Encryption
 const throws = async (fn) => {
@@ -1075,10 +1244,16 @@ async function sendToLive(route, body) {
   // Stalled plans.
   const plan = { id: 'pl', kind: 'plan', horizon: '1y', title: 'Degree', period: '2027', frameworkIds: ['calm'], status: 'active', createdAt: at('2026-10-01') };
   const lifeP = [P('calm', {}), plan];
-  eq('a plan with nothing moving for a month stalls', stalledPlans(lifeP, [], [], 'calm', '2026-12-29').map((p) => p.id), ['pl']);
-  eq('a linked task checked off keeps it moving', stalledPlans(lifeP, [{ id: 't', planIds: ['pl'], doneAt: at('2026-12-20') }], [], 'calm', '2026-12-29'), []);
-  eq('a linked money goal changed keeps it moving', stalledPlans(lifeP, [], [{ id: 'm', planIds: ['pl'], updatedAt: at('2026-12-20') }], 'calm', '2026-12-29'), []);
-  eq('a new plan isn\'t stalled yet', stalledPlans([P('calm', {}), { ...plan, createdAt: at('2026-12-10') }], [], [], 'calm', '2026-12-29'), []);
+  eq('a plan with nothing moving for a month stalls', stalledPlans(lifeP, [], [], '2026-12-29').map((p) => p.id), ['pl']);
+  eq('a linked task checked off keeps it moving', stalledPlans(lifeP, [{ id: 't', planIds: ['pl'], doneAt: at('2026-12-20') }], [], '2026-12-29'), []);
+  eq('a linked money goal changed keeps it moving', stalledPlans(lifeP, [], [{ id: 'm', planIds: ['pl'], updatedAt: at('2026-12-20') }], '2026-12-29'), []);
+  eq('a new plan isn\'t stalled yet', stalledPlans([P('calm', {}), { ...plan, createdAt: at('2026-12-10') }], [], [], '2026-12-29'), []);
+  const stalls = (over) => stalledPlans([{ ...plan, ...over }], [], [], '2026-12-29').length === 1;
+  eq('a plan saved, or said to still fit, in the last month isn\'t stalled', [stalls({ checkedAt: at('2026-12-20') }), stalls({ checkedAt: at('2026-11-02') })], [false, true]);
+  eq('a plan whose own time is more than a year away isn\'t expected to move yet', [
+    stalls({ horizon: '5y', period: '2060' }), stalls({ horizon: '5y', period: '2028' }), stalls({ horizon: '5y', period: 'later' }),
+    stalls({ horizon: '5y', period: '2027' }), stalls({ horizon: '1m', period: '2027-02' }), stalls({ period: '2026' }),
+  ], [false, false, false, true, true, true]);
 
   // Spending: Dining went from about $100 a month to $200.
   const cats = [{ id: 'dine', kind: 'spend' }, { id: 'pay', kind: 'income' }];
@@ -1091,8 +1266,49 @@ async function sendToLive(route, body) {
   eq('a refund takes away from it', spendingFor([...txns, tx('2026-12-22', 8000)], cats, ['dine'], '2026-12-29').rising, false);
   eq('income categories can\'t strain a piece', spendingFor(txns, cats, ['pay'], '2026-12-29'), null);
 
-  const all = drift({ life: [P('disc', { strainCats: ['dine'] }), P('calm', {}), P('gone', { status: 'retired', strainCats: ['dine'] }), plan], tasks: gym, moneyPlans: [], transactions: txns }, cats, '2026-12-29');
-  eq('drift lists each held piece with only what\'s drifting', all.map((d) => [d.piece.id, d.routines.length, d.plans.length, !!d.spending]), [['disc', 1, 0, true], ['calm', 0, 1, false]]);
+  const all = drift({ life: [P('disc', { strainCats: ['dine'] }), P('calm', {}), P('gone', { status: 'retired', strainCats: ['dine'] }), plan], tasks: gym, transactions: txns }, cats, '2026-12-29');
+  eq('drift lists each held piece with only what\'s drifting', all.map((d) => [d.piece.id, d.routines.length, !!d.spending]), [['disc', 1, true]]);
+}
+
+// Where tasks, plans and practices come from, and what needs you
+{
+  const today = '2026-12-16';
+  const at = (key) => new Date(`${key}T12:00:00`).getTime();
+  const F = (id, layer, over) => ({ id, kind: 'framework', layer, status: 'adopted', name: id, meaning: 'm', createdAt: 1, ...over });
+  const P = (id, over) => ({ id, kind: 'plan', horizon: '1y', title: id, period: '2027', frameworkIds: ['bench'], status: 'active', createdAt: at('2026-10-01'), checkedAt: at('2026-11-01'), ...over });
+  const life = [
+    F('bench', 'center'), F('lend', 'principles', { conflictsWith: ['ready'] }), F('ready', 'principles', { conflictsWith: ['lend', 'loud'], createdAt: 2 }), F('ism', 'ism'),
+    F('loud', 'principles', { status: 'retired' }), F('gone', 'principles', { deleted: true }),
+    F('sweep', 'practices', { restsOn: ['bench', 'gone'], sourceIds: ['ism'] }), F('oil', 'practices', { restsOn: ['sweep', 'ready'] }),
+    { id: 'old', kind: 'framework', type: 'moral', name: 'old', createdAt: 1 },
+  ];
+  const ids = (o) => [o.plans, o.practices, o.beliefs].map((list) => list.map((r) => r.id));
+  const from = (rec) => ids(originsOf([...life, P('chair', { frameworkIds: ['sweep', 'old'] })], rec));
+  eq('a task comes from its plan\'s beliefs, and those its practices rest on', from({ planIds: ['chair'] }), [['chair'], ['sweep'], ['bench', 'ism', 'old']]);
+  eq('a routine comes from the practice it lives out, and that one\'s practice', from({ pieceIds: ['oil'] }), [[], ['oil', 'sweep'], ['bench', 'ism', 'ready']]);
+  eq('a belief is named once, and one taken out is still named', from({ pieceIds: ['bench', 'loud'], planIds: ['chair'] })[2], ['bench', 'loud', 'ism', 'old']);
+  eq('practices that rest on each other don\'t go round forever', ids(originsOf([F('a', 'practices', { restsOn: ['b'] }), F('b', 'practices', { restsOn: ['a'] })], { pieceIds: ['a'] })), [[], ['a', 'b'], []]);
+  eq('links to what\'s deleted, or never was, are left out, and older tasks have none', [from({ pieceIds: ['gone', 'nope'], planIds: ['nope'] }), from({})], [[[], [], []], [[], [], []]]);
+  eq('practices are on Plans; beliefs, open questions and older ones are on Magnetism', ['sweep', 'bench', 'old'].map((id) => pieceHome(life.find((r) => r.id === id))).concat(pieceHome(F('q', 'practices', { status: 'open' }))), ['plans', 'magnetism', 'magnetism', 'magnetism']);
+  eq('a pair that conflicts is named once, however it\'s marked, and not with one taken out', [null, 'lend', 'ready'].map((off) => conflictPairs(life.map((r) => (r.id === off ? { ...r, conflictsWith: [] } : r))).map(([a, b]) => [a.id, b.id])), [[['lend', 'ready']], [['lend', 'ready']], [['lend', 'ready']]]);
+
+  const daily = { unit: 'day', every: 1 };
+  const data = {
+    life: [...life, F('q', 'principles', { status: 'open' }), P('chair'), P('boat', { period: '2025' }), P('shed', { frameworkIds: ['ready'], period: 'later', horizon: '5y' }), P('new', { createdAt: at('2026-12-10') }), P('done', { status: 'done' })],
+    tasks: [{ id: 's', title: 'Sweep', repeat: daily, on: today, repeatFrom: '2026-11-01', pieceIds: ['sweep'], createdAt: at('2026-11-01') }],
+    moneyPlans: [], accounts: [], transactions: [],
+  };
+  const n = needsYou(data, [], today);
+  eq('what needs you: the question, what\'s over, what drifts, what stalled and what conflicts', [n.question.piece.id, n.ended.map((p) => p.id), n.recheck.length, n.drifting.map((d) => d.piece.id), n.stalled.map((p) => p.id), n.pairs.length], ['q', ['boat'], 0, ['sweep'], ['chair'], 1]);
+  const spaces = (s) => s.replaceAll('\u00a0', ' ');
+  eq('said in words', waitingFor(n).map(spaces), ['this week\'s question', '1 plan whose time is over', '1 practice drifting', '1 stalled plan', '1 pair of beliefs that conflicts']);
+  eq('and in a line, the first two and how many more', spaces(needWords(n)), 'this week\'s question, 1 plan whose time is over and 3 more');
+  const changed = needsYou({ ...data, life: data.life.map((r) => (r.id === 'bench' ? { ...r, changedAt: at('2026-12-15') } : r)) }, [], today);
+  eq('a plan to check isn\'t named again as stalled', [changed.recheck.map((x) => x.plan.id), changed.stalled], [['chair', 'boat', 'new'], []]);
+  eq('a plan with a linked task just done isn\'t stalled', needsYou({ ...data, tasks: [{ id: 't', title: 'Cut', planIds: ['chair'], doneAt: at('2026-12-15') }] }, [], today).stalled, []);
+  const noted = needsYou({ ...data, life: [F('q', 'principles', { status: 'open' }), { id: 'r', kind: 'reflection', week: '2026-12-14', pieceId: 'q', note: 'n' }], tasks: [] }, [], today);
+  eq('a question already noted isn\'t waiting, but is still there to change', [noted.question.piece.id, waitingFor(noted), needWords(noted)], ['q', [], '']);
+  eq('with nothing saved, nothing needs you', [waitingFor(needsYou({ life: [], tasks: [], moneyPlans: [], accounts: [], transactions: [] }, [], today)), needWords(needsYou({ life: [], tasks: [], moneyPlans: [], accounts: [], transactions: [] }, [], today))], [[], '']);
 }
 
 // Importing Magnetism pieces
@@ -1261,7 +1477,6 @@ eq('an untouched next copy can go; a changed, done or deleted one stays', [
     { id: 'd', kind: 'plan', horizon: '1m', title: 'Old', period: '2026-10', status: 'done' },
     { id: 'e', kind: 'plan', horizon: '1y', title: 'Year', period: '2027', deleted: true },
   ];
-  eq('active plans of one span, soonest first', plansAt(recs, '1m').map((p) => p.id), ['c', 'b', 'a']);
   const gaps = planGaps(recs, '2026-12-10');
   eq('gaps: time over, no live framework, unused frameworks', [gaps.ended.map((p) => p.id), gaps.noFramework.map((p) => p.id), gaps.unused.map((f) => f.id)], [['c'], ['b'], ['f2']]);
   eq('a plan needs a span, a name and a time', [planError({ horizon: 'x', title: 'a', period: '1' }) !== '', planError({ horizon: '1y', title: ' ', period: '2027' }) !== '', planError({ horizon: '1y', title: 'a', period: '' }) !== '', planError({ horizon: '1y', title: 'a', period: '2027' })], [true, true, true, '']);
@@ -1618,7 +1833,7 @@ async function notifyServerChecks() {
   eq('damaged: sync is looking', damagedLine(['events:a', 'events:b'], { mending: true, paused: ['bill reminders', 'Google'] }),
     "2 events couldn't be opened on this device, so they aren't shown. Bearings is getting a good copy from your sync server. Bill reminders and Google are paused until then.");
   eq('damaged: sync is down', damagedLine(['life:a'], { mending: true, stuck: true, paused: ['Google'] }),
-    "1 Magnetism or Records item couldn't be opened on this device, so it isn't shown. Bearings will look for a good copy once sync works again. Google is paused until then.");
+    "1 Magnetism, Plans or Records item couldn't be opened on this device, so it isn't shown. Bearings will look for a good copy once sync works again. Google is paused until then.");
   eq('damaged: only settings', damagedLine(['settings:settings'], { paused: ['bill reminders'] }),
     "Your settings couldn't be opened on this device, so they're back to how they started. An older backup may still have a good copy. Bill reminders are paused until you choose what to do.");
 
@@ -2020,6 +2235,154 @@ async function notifyServerChecks() {
   ], ['', 'day', 'day', 'length', 'no name', 'words']);
 } // end: quick add
 
+// The tree of your life: a plan's time and how it moved
+{
+  const p = { id: 'p', kind: 'plan', horizon: '5y', title: 'Home', period: '2029', firstTime: { horizon: '5y', period: '2029' } };
+  eq('times sort: a month, the rest of its year, later years, someday', [
+    { horizon: '1y', period: '2027' }, { horizon: '5y', period: 'later' }, { horizon: '1m', period: '2027-02' }, { horizon: '5y', period: '2041' }, { horizon: '1m' },
+  ].map(timeKey), ['2027-13', '9999-99', '2027-02', '2041-13', '9999-99']);
+  const once = withMove(p, { horizon: '5y', period: '2031' }, 'late', { now: 5 });
+  eq('a move keeps where it was, when and why', [once.period, once.moves, once.firstTime], ['2031', [{ from: { horizon: '5y', period: '2029' }, to: { horizon: '5y', period: '2031' }, at: 5, why: 'late' }], { horizon: '5y', period: '2029' }]);
+  eq('saving at the same time is not a move', withMove(p, planTime(p), 'choice') === p, true);
+  const twice = withMove(once, { horizon: '5y', period: 'later' }, 'choice', { now: 6 });
+  eq('moves in words', [moveWords(p), moveWords(once), moveWords(twice), moveWords(withMove({ ...p, firstTime: undefined }, { horizon: '5y', period: '2030' }, 'change'))], [
+    '', 'First planned for 2029. Moved once, running late.', 'First planned for 2029. Moved twice: once running late and once on purpose.', 'Moved once because something changed.']);
+  const why = (...whys) => moveWords({ moves: whys.map((w) => ({ why: w })) });
+  eq('a move a change caused is never called on purpose or late', [why('choice', 'change'), why('change', 'late', 'choice'), why('choice', 'choice'), why('change', 'change'), why('late', 'late'), why('change', 'choice', 'choice')], [
+    'Moved twice: once on purpose and once because something changed.', 'Moved 3 times: once running late, once on purpose and once because something changed.', 'Moved twice, on purpose.', 'Moved twice because something changed.', 'Moved twice, running late each time.', 'Moved 3 times: twice on purpose and once because something changed.']);
+  const wider = withMove({ ...p, horizon: '1y', period: '2027' }, { horizon: '5y', period: '2027' }, 'choice');
+  eq('a longer span for the same year is saved, and is not a move', [wider.horizon, wider.moves], ['5y', undefined]);
+}
+
+// The past, as much of a date as you know
+{
+  const T = '2026-12-23';
+  eq('a year, a month or a day is enough', [readWhen({ year: '2014' }, T), readWhen({ year: '2014', month: '6' }, T), readWhen({ year: '2014', month: '6', day: '2' }, T), readWhen({}, T)],
+    [{ on: '2014' }, { on: '2014-06' }, { on: '2014-06-02' }, { on: null }]);
+  eq('what cannot be a time in the past is said', [{ month: '6' }, { year: '14' }, { year: '2014', day: '3' }, { year: '2015', month: '2', day: '29' }, { year: '2027' }, { year: '2026', month: '12', day: '24' }, { year: '2014', month: '1', day: 'x' }]
+    .map((x) => !!readWhen(x, T).error), [true, true, true, true, true, true, true]);
+  eq('today and this month count as the past', [readWhen({ year: '2026', month: '12', day: '23' }, T).on, readWhen({ year: '2026', month: '12' }, T).on], ['2026-12-23', '2026-12']);
+  eq('the boxes get back what was saved', [whenParts('2014-06-02'), whenParts('2014'), whenParts(null)], [{ year: '2014', month: '6', day: '2' }, { year: '2014', month: '', day: '' }, { year: '', month: '', day: '' }]);
+  eq('dates in words', [whenWords('2014'), whenWords('2014-06'), whenWords('2014-06-02'), whenWords(undefined), markWhen({ on: '2014', end: '2019-05', about: true })], ['2014', 'June 2014', 'June 2, 2014', 'No date', 'About 2014 to May 2019']);
+  eq('under its own year, the year is not said again', [{ on: '2014' }, { on: '2014', about: true }, { on: '2014-06' }, { on: '2014-06-02', about: true }, { on: '2014', end: '2016' }].map(whenUnder), ['', 'A guess', 'June', 'About June 2', '2014 to 2016']);
+  eq('an end can be less exact than its start, but not before it', [markError({ title: 'a', on: '2014-06', end: '2014' }), !!markError({ title: 'a', on: '2014-06', end: '2014-05' }), !!markError({ title: 'a', on: '2014', end: '2013-12' }), !!markError({ title: ' ', on: '2014' }), !!markError({ title: 'a' })], ['', true, true, true, true]);
+  eq('a mark is cleaned before saving', cleanMark({ title: '  Moved   house ', on: '2014', end: '', about: 1, note: 'a \n\n\n\nb ' }), { title: 'Moved house', on: '2014', end: null, going: false, about: true, note: 'a\n\nb' });
+  eq('something still going says so, and keeps no end', [cleanMark({ title: 'a', on: '2014', end: '2016', going: true }).end, markWhen({ on: '2014', going: true }), whenUnder({ on: '2014-06', going: true, about: true })], [null, '2014 to now', 'About June 2014 to now']);
+}
+
+// The stops
+{
+  const T = '2026-12-23';
+  const at = (key) => new Date(`${key}T12:00`).getTime();
+  const plan = (id, horizon, period, over = {}) => ({ id, kind: 'plan', horizon, title: id, period, status: 'active', createdAt: 1, ...over });
+  const mark = (id, on, over = {}) => ({ id, kind: 'mark', title: id, on, end: null, createdAt: 1, ...over });
+  eq('with nothing yet there is still Now', treeStops([], T).map((s) => [s.key, s.sub]), [['now', 'December 2026']]);
+  const life = [
+    plan('month', '1m', '2026-12'), plan('next', '1m', '2027-01'), plan('year', '1y', '2026'), plan('nextYear', '1y', '2027'), plan('by27', '5y', '2027'),
+    plan('far', '5y', '2041'), plan('some', '5y', 'later'), plan('over', '1m', '2026-10'), plan('overYear', '1y', '2025'),
+    plan('done', '1m', '2026-03', { status: 'done', closedAt: at('2026-03-30') }), plan('dropped', '1y', '2024', { status: 'dropped', closedAt: at('2024-02-01') }), plan('oldDone', '1y', '2023', { status: 'done' }),
+    plan('gone', '1y', '2030', { deleted: true }), { id: 'f', kind: 'framework', name: 'x' }, { id: 'r', kind: 'record' },
+    mark('school', '2009-09'), mark('born', '2005-12-11'), mark('edge', '2016'), mark('before', '2015'), mark('lost', undefined), mark('off', '2010', { deleted: true }),
+    { id: 'c', kind: 'change', title: 'Shop closed', on: '2024-05' },
+  ];
+  const stops = treeStops(life, T);
+  eq('stops run in time order, only where there is something', stops.map((s) => s.label), ['2000s', '2010 to 2015', '2016', '2023', '2024', '2026 so far', 'Now', 'Rest of 2026', 'January 2027', '2027', '2041', 'Someday']);
+  const ids = (key) => { const s = stops.find((x) => x.key === key); return [...s.past.map((x) => x.rec.id), ...s.plans.map((p) => p.id)]; };
+  eq('each thing is in its stop, plans whose time is over waiting at Now', [ids('d2000'), ids('y2024'), ids('now'), ids('rest'), ids('a2027'), ids('someday')], [['school', 'born'].sort((a) => (a === 'born' ? -1 : 1)), ['dropped', 'c'], ['overYear', 'over', 'month'], ['year'], ['by27', 'nextYear'], ['some']]);
+  eq('a mark with no date can still be found, in this year', ids('sofar'), ['lost', 'done']);
+  eq('years with nothing are said in words', stops.filter((s) => s.gap).map((s) => [s.key, s.gap.words, s.gap.behind]), [['y2023', '6 years, nothing added', true], ['sofar', '1 year, nothing added', true], ['a2041', '13 years, nothing planned', false]]);
+  const lived = treeStops([mark('a', '2017'), mark('In Ohio', '2016', { end: '2020' }), mark('b', '2020')], T);
+  eq('years something went on through say so', lived.map((s) => s.gap?.words || ''), ['', '', '2 years, during "In Ohio"', '5 years, nothing added']);
+  const gapsOf = (...marks) => treeStops(marks, T).map((s) => s.gap?.words || '').filter(Boolean);
+  eq('years only partly covered say how many', [
+    gapsOf(mark('Shop', '2017', { end: '2024' })), gapsOf(mark('Shop', '2016', { end: '2022' }), mark('b', '2020'), mark('c', '2025')), gapsOf(mark('Home', '2018', { going: true })),
+    gapsOf(mark('Short', '2017', { end: '2018' }), mark('Long', '2017', { end: '2021' })), gapsOf({ id: 'c', kind: 'change', title: 'Ill', on: '2020', end: '2023' }),
+  ], [['8 years, 7 of them during "Shop"'], ['3 years, during "Shop"', '4 years, 2 of them during "Shop"'], ['7 years, during "Home"'], ['8 years, 4 of them during "Long"'], ['5 years, 3 of them during "Ill"']]);
+  const newYear = [plan('y', '1y', '2026', { status: 'done', closedAt: at('2027-01-01'), closedOn: { on: '2026', at: at('2027-01-01') } }), plan('m', '1m', '2026-12', { status: 'done', closedAt: at('2027-01-01'), closedOn: { on: '2026-12', at: at('2027-01-01') } })];
+  eq('a plan marked done on January 1 stays in the year it was finished', treeStops(newYear, '2027-01-01').map((s) => [s.key, s.past.map((x) => x.on)]), [['y2026', ['2026', '2026-12']], ['now', []]]);
+  const sameDay = treeStops([plan('ended', '1y', '2027', { status: 'dropped', closedAt: at(T), endedBy: { id: 'c', at: at(T) } }), { id: 'c', kind: 'change', title: 'Laid off', on: T, createdAt: 9 }], T)[0].past;
+  eq('on the same day, what changed comes before the plan it ended', sameDay.map((x) => [x.rec.id, pastWord(x)]), [['c', 'Something changed'], ['ended', 'Ended by a change']]);
+  // Version 38 sets status and closedAt, and carries along what it doesn't know.
+  const again = (over) => treeStops([plan('again', '1y', '2026', { closedAt: at(T), ...over })], T).flatMap((s) => s.past.map((x) => [s.key, x.on, pastWord(x)]))[0];
+  eq('a plan version 38 opened and closed again is filed by that closing, not the one before', [
+    again({ status: 'done', closedOn: { on: '2023', at: at('2025-01-01') } }), again({ status: 'dropped', endedBy: { id: 'c', at: at('2025-01-01') } }),
+  ], [['sofar', T, 'Done'], ['sofar', T, 'Dropped']]);
+  eq('a plan says when the bigger one is not in play', [{}, { status: 'done' }, { status: 'dropped' }, { status: 'dropped', closedAt: 5, endedBy: { id: 'c', at: 5 } }].map((o) => servesWords({ parentId: 'up' }, [plan('up', '5y', '2031', o)])).concat(servesWords({ parentId: 'x' }, [])), ['up', 'up (done)', 'up (dropped)', 'up (ended)', '']);
+  eq('finds the stop of a plan or a mark', [stopOf(stops, 'far').key, stopOf(stops, 'school').key, stopOf(stops, 'gone')], ['a2041', 'd2000', null]);
+  const many = treeStops([...Array.from({ length: 100 }, (_, i) => mark(`m${i}`, String(2005 + (i % 22)))), ...Array.from({ length: 60 }, (_, i) => plan(`d${i}`, '1m', '2025-01', { status: 'done', closedAt: at(`${2022 + (i % 5)}-06-01`) }))], T);
+  eq('a hundred marks and sixty finished plans stay fourteen stops', many.length, 14);
+  eq('no stop shows more than a few by name', many.every((s) => pastShown(s).named.length <= SHOW.stop + 1), true);
+  const shown = pastShown({ past: [...['a', 'b', 'c', 'd', 'e', 'f'].map((id) => ({ type: 'mark', rec: { id } })), { type: 'change', rec: { id: 'z' } }, ...[1, 2, 3].map((id) => ({ type: 'done', rec: { id } })), { type: 'dropped', rec: { id: 9 } }] });
+  eq('what changed is always named; the rest is counted in words', [shown.named.map((x) => x.rec.id), shown.counts], [['a', 'b', 'c', 'z'], ['3 more', '3 plans done, 1 dropped']]);
+  eq('one more is shown, not counted', pastShown({ past: ['a', 'b', 'c', 'd', 'e'].map((id) => ({ type: 'mark', rec: { id } })) }).counts, []);
+  eq('find matches every word, in names, notes and times', [findInTree(stops, 'SHOP 2024').map((x) => x.id), findInTree(stops, 'by 2041').map((x) => x.id), findInTree(stops, '  '), findInTree(stops, 'nowhere')], [['c'], ['far'], [], []]);
+  const text = treeText(stops, { life, tasks: [], moneyPlans: [], accounts: [], transactions: [] }, T);
+  eq('the text has every stop, and gaps in words', [text.map((x) => x.heading)[6], text.at(-2).gap, text.at(-2).lines], ['Now, December 2026', '13 years, nothing planned', ['far. By 2041. Not known. Nothing linked.']]);
+}
+
+// What a typed name can hold is escaped by the screen; here, odd records must not stop it drawing.
+{
+  const T = '2026-12-23';
+  const odd = [{ id: '1', kind: 'mark' }, { id: '2', kind: 'mark', title: 'x', on: 'soon', end: 5 }, { id: '3', kind: 'change', title: 'y', on: '2020', hits: null }, { id: '4', kind: 'plan', title: 'z', horizon: '1m', period: '2026-12' }, { id: '5', kind: 'later-kind', title: 'q' }];
+  eq('records missing things still draw', [treeText(treeStops(odd, T), { life: odd, tasks: [], moneyPlans: [], accounts: [], transactions: [] }, T).length > 1, findInTree(treeStops(odd, T), 'y').length], [true, 1]);
+}
+
+// Something changed
+{
+  const plans = [{ id: 'a', horizon: '1m', period: '2027-01', parentId: 'y', title: 'A' }, { id: 'b', horizon: '1y', period: '2027', title: 'B' }, { id: 'c', horizon: '5y', period: '2031', title: 'C' }, { id: 'y', horizon: '1y', period: '2027', parentId: 'c', title: 'Y' }];
+  const recs = applyChange({ id: 'x', title: 'Shop closed', on: '2026-12' }, plans, { a: { did: 'move', to: { horizon: '1y', period: '2028' } }, b: { did: 'end' }, c: { did: 'keep' } }, 9);
+  eq('one save holds the change and the plans it moved or ended', recs.map((r) => [r.id, r.kind || '', r.status || '', r.period || '', r.endedBy?.id || '']), [['x', 'change', '', '', ''], ['a', '', '', '2028', ''], ['b', '', 'dropped', '2027', 'x']]);
+  eq('the change keeps what it did', recs[0].hits.map((h) => [h.planId, h.did]), [['a', 'move'], ['b', 'end'], ['c', 'keep']]);
+  eq('a moved plan says a change moved it, and still serves something bigger', [recs[1].moves[0].why, recs[1].moves[0].by, recs[1].parentId], ['change', 'x', 'c']);
+  const again = applyChange(recs[0], [plans[2]], { c: { did: 'end' } }, 10);
+  eq('going through plans again adds to what it did', again[0].hits.map((h) => [h.planId, h.did]), [['a', 'move'], ['b', 'end'], ['c', 'end']]);
+  eq('what it did, in words', [hitWords(recs[0]), hitWords({}), hitWords({ hits: [{ did: 'keep' }] })], ['Moved 1, ended 1, kept 1.', '', 'It left your plans as they were.']);
+  const kept = applyChange(recs[0], plans, { a: { did: 'keep' }, c: { did: 'keep' } }, 11);
+  eq('gone through twice, each plan still counts once', hitWords(kept[0]), 'Moved 1, ended 1, kept 1.');
+  const both = applyChange({ id: 'x' }, [{ id: 'm', horizon: '1m', period: '2026-12', parentId: 'y' }, plans[3]], { m: { did: 'move', to: { horizon: '1y', period: '2027' } }, y: { did: 'move', to: { horizon: '5y', period: '2031' } } }, 9);
+  eq('moved together, a plan still serves the bigger one', [both[1].parentId, both[2].parentId], ['y', null]);
+  eq('a year later, it still serves what it did', applyChange({ id: 'x' }, plans, { y: { did: 'move', to: { horizon: '1y', period: '2028' } } })[1].parentId, 'c');
+  eq('moving to the time it already has is keeping it', applyChange({ id: 'x' }, [plans[1]], { b: { did: 'move', to: { horizon: '1y', period: '2027' } } }).length, 1);
+}
+
+// Where a plan stands
+{
+  const T = '2026-12-23';
+  const ms = (key) => new Date(`${key}T12:00`).getTime();
+  const p = { id: 'p', kind: 'plan', horizon: '1y', title: 'P', period: '2027', status: 'active' };
+  const data = (over = {}) => ({ life: [p], tasks: [], moneyPlans: [], accounts: [], transactions: [], ...over });
+  const stand = (over, plan = p) => standing(plan, data(over), T);
+  const t = (id, over = {}) => ({ id, title: id, planIds: ['p'], doneAt: null, createdAt: ms('2026-12-01'), ...over });
+  eq('with nothing linked it does not guess', stand({}), { key: 'unknown', word: 'Not known', why: 'Nothing linked.' });
+  eq('linked but untouched is not started', stand({ tasks: [t('a')] }).key, 'notStarted');
+  eq('something linked done this month is moving', [stand({ tasks: [t('a'), t('b', { doneAt: ms('2026-12-20') })] }).key, stand({ tasks: [t('a'), t('b', { doneAt: ms('2026-12-20') })] }).why], ['moving', '1 of 2 tasks done.']);
+  eq('done long ago is not moving, and says since when', stand({ tasks: [t('a'), t('b', { doneAt: ms('2026-09-02') })] }), { key: 'unknown', word: 'Not known', why: 'Nothing linked has moved since Sep 2.' });
+  eq('a linked task past its date is behind, even with others done', stand({ tasks: [t('Ring', { deadline: { date: '2026-12-10' } }), t('b', { doneAt: ms('2026-12-20') })] }), { key: 'behind', word: 'Behind', why: '"Ring" was due Dec 10.' });
+  eq('everything linked done asks, and never says finished', stand({ tasks: [t('b', { doneAt: ms('2026-10-20') })] }).why, 'Everything linked is done. Is it?');
+  const over = { ...p, period: '2025' };
+  eq('a plan still open past its time is behind; with everything done, it asks', [stand({}, over).key, stand({ tasks: [t('b', { doneAt: ms('2026-12-20') })] }, over).key], ['behind', 'unknown']);
+  eq('someday is never past its time', stand({}, { ...p, horizon: '5y', period: 'later' }).key, 'unknown');
+  const goal = (g, bal, txns = []) => stand({ moneyPlans: [{ id: 'g', kind: 'goal', name: 'Fund', target: 100000, accountId: 'x', share: null, planIds: ['p'], createdAt: ms('2026-01-01'), ...g }], accounts: [{ id: 'x', balance: bal == null ? null : { amount: bal, asOf: '2026-12-22', by: 'hand' } }], transactions: txns });
+  const paid = [{ id: 't', accountId: 'x', date: '2026-12-15', amount: 5000 }];
+  eq('a money goal: no balance, past its date, under an even pace, going up, still', [goal({}, null).key, goal({ by: '2026-11-01' }, 5000).key, goal({ by: '2027-01-31' }, 5000).key, goal({ by: '2027-12-31' }, 90000, paid).key, goal({}, 5000).key], ['unknown', 'behind', 'behind', 'moving', 'unknown']);
+  const old = (g, bal, asOf) => stand({ moneyPlans: [{ id: 'g', kind: 'goal', name: 'Fund', target: 100000, accountId: 'x', share: null, planIds: ['p'], createdAt: ms('2026-06-01'), ...g }], accounts: [{ id: 'x', balance: { amount: bal, asOf, by: 'hand' } }] });
+  eq('an old balance is dated, not judged', [old({ by: '2027-06-30' }, 10000, '2026-07-01'), old({ by: '2026-11-01' }, 10000, '2025-07-01').why, old({}, 100000, '2026-07-01').key], [
+    { key: 'unknown', word: 'Not known', why: '$100.00 of $1,000.00 saved as of Jul 1. No newer balance.' }, '$100.00 of $1,000.00 saved as of Jul 1, 2025, and it was due Nov 1. No newer balance.', 'unknown']);
+  const kid = { id: 'k', kind: 'plan', horizon: '1m', title: 'K', period: '2026-12', parentId: 'p', status: 'active' };
+  eq('a smaller plan moving moves what it serves; one behind does not make it behind', [
+    stand({ life: [p, kid], tasks: [{ ...t('a', { doneAt: ms('2026-12-20') }), planIds: ['k'] }, { ...t('b'), planIds: ['k'] }] }).key,
+    stand({ life: [p, kid], tasks: [{ ...t('a', { deadline: { date: '2026-12-01' } }), planIds: ['k'] }] }), stand({ life: [p, kid] }).key,
+  ], ['moving', { key: 'unknown', word: 'Not known', why: '"K" serves it and is behind.' }, 'unknown']);
+  const kidDone = (over) => stand({ life: [p, { ...kid, status: 'done', closedAt: ms(T), ...over }, { ...kid, id: 'k2' }] }).key;
+  eq('a smaller plan finished long ago but marked today is not news', [kidDone({}), kidDone({ closedOn: { on: '2026-12', at: ms(T) } }), kidDone({ closedOn: { on: '2026-08', at: ms(T) } })], ['moving', 'moving', 'unknown']);
+  eq('two plans that serve each other do not go round for ever', stand({ life: [{ ...p, parentId: 'k' }, kid] }, { ...p, parentId: 'k' }).key, 'unknown');
+  const daily = (id, day, over = {}) => t(id, { title: 'Walk', repeat: { unit: 'day', every: 1 }, on: day, createdAt: ms('2026-12-10'), ...over });
+  eq('a routine kept is moving; one mostly missed is behind', [
+    stand({ tasks: [...Array.from({ length: 11 }, (_, i) => daily(`d${i}`, '2026-12-12', { doneAt: ms(`2026-12-${11 + i}`) })), daily('open', '2026-12-23')] }).key,
+    stand({ tasks: [daily('d', '2026-12-11', { doneAt: ms('2026-12-11') }), daily('open', '2026-12-12')] }).key,
+  ], ['moving', 'behind']);
+}
+
 // The form filled in from quick add: a repeat changed and changed back is the one it was filled in with.
 {
   const dlg = document.body.appendChild(document.createElement('dialog'));
@@ -2048,6 +2411,76 @@ async function notifyServerChecks() {
   ], [same('2099-12-30', 'last'), same('2099-01-05', 'date'), same('2099-01-06', 'nth'), same('2099-01-05', 'date'), same('2099-01-05', 'nth')]);
   eq('quick add form: a first day picked by hand stays', filled(month('date'), '2099-01-05', [['rOn', '2099-01-20'], ...away])[0], '2099-01-20');
   dlg.remove();
+}
+
+// The forms on the Plans page, with made-up plans and nothing saved.
+{
+  const dlg = document.body.appendChild(document.createElement('dialog'));
+  dlg.id = 'dlg';
+  const press = (sel) => dlg.querySelector(sel).click();
+  const life = state.life;
+  const yearly = { id: 'small', kind: 'plan', horizon: '1y', period: '2098', parentId: 'big', title: 'Small' };
+  state.life = [yearly, { id: 'big', kind: 'plan', horizon: '5y', period: '2099', title: 'Big' }, { id: 'c', kind: 'change', title: 'Laid off', on: '2020' }];
+
+  planDialog(yearly);
+  const f = dlg.querySelector('form').elements;
+  press('[name="horizon"][value="1m"]');
+  const month = [f.period.value === '2098', f.parentId.value];
+  press('[name="horizon"][value="1y"]');
+  eq('plan form: back at its own span, a plan has its own year and bigger plan again', [month, f.period.value, f.parentId.value], [[false, ''], '2098', 'big']);
+  closeDialog();
+
+  runAction('change-edit', { dataset: { id: 'c' } });
+  const sum = () => dlg.querySelector('.change-sum').textContent;
+  const said = [sum()];
+  for (const answer of ['keep', 'end', 'move', 'keep']) {
+    press('[data-role="plans"]');
+    press(`[name="p-small"][value="${answer}"]`);
+    press('[data-role="back"]');
+    said.push(sum());
+  }
+  eq('something changed: after Back, what Save would still do to the plans is said', said, ['', '', 'Keep 1, move 0, end 1', 'Keep 1, move 1, end 0', '']);
+  const all = (did) => ({ a: { did: 'keep' }, b: { did } });
+  eq('something changed: Save after Back goes through the plans once one is moved or ended', [plansCount(all('keep'), false), plansCount(all('end'), false), plansCount(all('move'), false), plansCount(all('keep'), true)], [false, true, true, true]);
+  closeDialog();
+
+  const page = document.body.appendChild(document.createElement('div'));
+  const draw = () => { page.innerHTML = '<button data-action="mark-add">From your past</button><button data-action="mark-add" data-value="2014">Add to 2014</button>'; };
+  const back = [];
+  for (const [n, still] of [[0, true], [1, true], [1, false]]) {
+    draw();
+    page.children[n].focus();
+    runAction('mark-add', page.children[n]);
+    draw();
+    if (!still) page.children[1].remove();
+    dlg.close();
+    dlg.dispatchEvent(new Event('close')); // now: the browser's own waits for a frame, and a tab out of view draws none
+    back.push(document.activeElement.textContent);
+  }
+  eq('from your past: closed with nothing added, the keyboard is on the button that opened it, drawn again or not', back, ['From your past', 'Add to 2014', 'From your past']);
+  page.remove();
+  closeDialog();
+  state.life = life;
+  dlg.remove();
+}
+
+// Forms left half typed: what was typed goes on top of what was saved since.
+{
+  const M = (o) => new Map(Object.entries(o));
+  const lay = (kind, was, typed, since, saved = true) => {
+    const { set, both } = onTop(kind, { was: M(was), now: M({ ...was, ...typed }), fresh: M({ ...was, ...since }), saved });
+    return [Object.fromEntries(set), both];
+  };
+  const task = { title: 'Sand', minutes: '30', 'hasDeadline|on': false, dDate: '', dTime: '', 'day|1': false, 'day|2': false };
+  eq('half typed: only what was typed is put back', lay('task', task, { title: 'Sand it' }, { minutes: '60', 'hasDeadline|on': true, dDate: '2027-02-03' }), [{ title: 'Sand it' }, []]);
+  eq('half typed: changed in both places, yours stays and it says so', lay('task', task, { title: 'Sand it' }, { title: 'Paint', minutes: '60' }), [{ title: 'Sand it' }, ['name']]);
+  eq('half typed: changed to the same thing says nothing', lay('task', task, { title: 'Paint' }, { title: 'Paint' }), [{ title: 'Paint' }, []]);
+  eq('half typed: a due date is one thing, its time and day together', lay('task', task, { 'hasDeadline|on': true, dDate: '2027-01-01' }, { 'hasDeadline|on': true, dDate: '2027-02-03', dTime: '09:00' }),
+    [{ 'hasDeadline|on': true, dDate: '2027-01-01', dTime: '' }, ['due date']]);
+  eq('half typed: the form opened another way isn\'t a change', lay('task', task, { title: 'Sand it' }, { title: 'x' }, false), [{ title: 'Sand it' }, []]);
+  const piece = { name: 'Sweep', 'conflictsWith|a': false, 'conflictsWith|b': false };
+  eq('half typed: a practice\'s name changed in both places says so', lay('piece', piece, { name: 'Sweep up' }, { name: 'Mop' }), [{ name: 'Sweep up' }, ['name']]);
+  eq('half typed: links ticked in both places add up', lay('piece', piece, { 'conflictsWith|a': true }, { 'conflictsWith|b': true }), [{ 'conflictsWith|a': true }, []]);
 }
 
 // Report

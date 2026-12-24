@@ -1,4 +1,4 @@
-// Magnetism over time: the weekly question and drift. No screen here (views/life.js and
+// Magnetism over time: the weekly question and drift. No screen here (views/planning.js and
 // views/today.js draw it). Kept in the life store beside the pieces:
 //   reflection  { week, pieceId, note, skipped }  week is the Monday it's for; a note on that
 //               week's open question, or skipped: true for "not this week"
@@ -6,7 +6,7 @@
 // they repeat, like planIds), and a piece's strainCats lists money categories that pull
 // against it. Plans already rest on pieces through frameworkIds.
 
-import { livePieces, statusOf, activePlans, LIMITS, cleanText, cleanName, layerByKey, layerOf, frameworkChanged, liveTests, VERDICTS } from './life.js';
+import { livePieces, statusOf, activePlans, timeKey, LIMITS, cleanText, cleanName, layerByKey, layerOf, frameworkChanged, liveTests, VERDICTS } from './life.js';
 import { ruleOf, occursOn, anchorOf } from './repeat.js';
 import { addDays, startOfWeek, toKey, fromKey, diffDays } from './dates.js';
 
@@ -54,9 +54,13 @@ const dayOf = (ms) => toKey(new Date(ms));
 // have no fixed days, so one still open a week past its day counts as slipping.
 // A day you skipped on purpose (Skip this one) isn't a miss: a sick week or a rest day is
 // normal. Skipping three or more in the 4 weeks, and more than you did, still gets a mention.
-export function routinesFor(tasks, pieceId, today, days = ROUTINE_DAYS) {
+export const routinesFor = (tasks, pieceId, today, days = ROUTINE_DAYS) =>
+  routineRuns(tasks, (t) => (t.pieceIds || []).includes(pieceId), today, days);
+
+// The same for any set of repeating tasks. linked: which open copies to look at.
+export function routineRuns(tasks, linked, today, days = ROUTINE_DAYS) {
   const live = tasks.filter((t) => !t.deleted && ruleOf(t));
-  const heads = live.filter((t) => !t.doneAt && (t.pieceIds || []).includes(pieceId));
+  const heads = live.filter((t) => !t.doneAt && linked(t));
   const seen = new Set();
   const out = [];
   for (const head of heads) {
@@ -86,13 +90,15 @@ export function routinesFor(tasks, pieceId, today, days = ROUTINE_DAYS) {
   return out;
 }
 
-// Plans resting on a piece that haven't moved: older than STALL_DAYS, with no linked task
-// checked off and no linked money goal or planned expense changed since then.
-export function stalledPlans(records, tasks, moneyPlans, pieceId, today, days = STALL_DAYS) {
+// Plans that haven't moved in STALL_DAYS: not made, saved or said to still fit since then, with no linked
+// task checked off and no linked money goal or planned expense changed. One whose own month or year is more
+// than a year away isn't expected to move yet, nor is Someday.
+export function stalledPlans(records, tasks, moneyPlans, today, days = STALL_DAYS) {
   const cutoff = fromKey(addDays(today, -days)).getTime();
   const linked = (x, id) => !x.deleted && (x.planIds || []).includes(id);
-  return activePlans(records).filter((p) => (p.frameworkIds || []).includes(pieceId)
-    && (p.createdAt || 0) < cutoff
+  const ahead = Number(today.slice(0, 4)) + 1;
+  return activePlans(records).filter((p) => Math.max(p.createdAt || 0, p.checkedAt || 0) < cutoff
+    && Number(timeKey(p).slice(0, 4)) <= ahead
     && !tasks.some((t) => linked(t, p.id) && (t.doneAt || 0) >= cutoff)
     && !moneyPlans.some((m) => linked(m, p.id) && (m.updatedAt || 0) >= cutoff));
 }
@@ -122,16 +128,15 @@ export function spendingFor(txns, cats, catIds, today) {
 }
 
 // Everything drifting, piece by piece, for pieces you hold (adopted or trying out):
-// [{ piece, routines, plans, spending }] with only what's drifting in each.
-export function drift({ life, tasks, moneyPlans, transactions }, cats, today) {
+// [{ piece, routines, spending }] with only what's drifting in each.
+export function drift({ life, tasks, transactions }, cats, today) {
   const out = [];
   for (const piece of livePieces(life)) {
     if (!['adopted', 'trying'].includes(statusOf(piece))) continue;
     const routines = routinesFor(tasks, piece.id, today).filter((r) => r.slipping);
-    const plans = stalledPlans(life, tasks, moneyPlans, piece.id, today);
     const s = spendingFor(transactions, cats, piece.strainCats, today);
     const spending = s && s.rising ? s : null;
-    if (routines.length || plans.length || spending) out.push({ piece, routines, plans, spending });
+    if (routines.length || spending) out.push({ piece, routines, spending });
   }
   return out;
 }

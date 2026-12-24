@@ -11,7 +11,7 @@ const KINDS = {
   moneyCats: ['money category', 'money categories'],
   moneyRules: ['money sorting rule', 'money sorting rules'],
   moneyPlans: ['bill, goal or planned expense', 'bills, goals or planned expenses'],
-  life: ['Magnetism or Records item', 'Magnetism or Records items'],
+  life: ['Magnetism, Plans or Records item', 'Magnetism, Plans or Records items'],
 };
 
 const join = (xs) => (xs.length < 3 ? xs.join(' and ') : `${xs.slice(0, -1).join(', ')} and ${xs.at(-1)}`);

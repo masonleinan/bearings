@@ -11,7 +11,7 @@
 // Another kind of repeating fits in as a new unit or option here, without touching saved data.
 
 import { addDays, diffDays, fromKey, toKey, startOfWeek, fmtShortDate, DAY_LONG, MONTH_SHORT } from './dates.js';
-import { daysLabel } from './timing.js';
+import { daysLabel, checkPlacement } from './timing.js';
 
 export const UNITS = ['day', 'week', 'month', 'year'];
 
@@ -140,12 +140,57 @@ export function describeRule(rule, anchor) {
 }
 const lowerOn = (s) => s.replace(/^On /, 'on ');
 
+/* ---------- Changing only this one ---------- */
+
+// Dragging a repeating task, or moving it with a button, changes only that one. What its series
+// usually does stays beside it in `once`, and the next copy goes back to that:
+//   once: { place: { usual, moved }, minutes: { usual, moved } }, with only what was changed
+// A place is { day, start }: days after the one it comes up on, and the time. Null is To be scheduled.
+// It counts only while the task is still where the quick move put it. A version of Bearings that
+// doesn't know `once` changes the later ones too, so a change made there is taken as it was meant.
+const placeOf = (t) => (t.on && t.scheduled ? { day: diffDays(t.on, t.scheduled.date), start: t.scheduled.start } : null);
+const nowOf = (t) => ({ place: placeOf(t), minutes: t.minutes || 30 });
+const same = (a, b) => a === b || (typeof a === 'object' && !!a && !!b && a.day === b.day && a.start === b.start);
+
+// Where a task's series usually has it, and how long it usually takes: { place, minutes }.
+export function usualOf(task) {
+  const out = nowOf(task);
+  for (const k of Object.keys(out)) {
+    const o = task.once?.[k];
+    if (o && same(o.moved, out[k])) out[k] = o.usual;
+  }
+  return out;
+}
+
+// Keeps what's different from `usual` as only this one's. Left out of `usual`: the later ones follow it.
+export function keepUsual(task, usual) {
+  const { once: old, ...rest } = task;
+  if (!ruleOf(task)) return rest;
+  const now = nowOf(task);
+  const once = {};
+  for (const k of Object.keys(usual)) if (!same(usual[k], now[k])) once[k] = { usual: usual[k], moved: now[k] };
+  return Object.keys(once).length ? { ...rest, once } : rest;
+}
+
+// A quick move: `change` is its new time or length.
+export const changeOnce = (task, change) => keepUsual({ ...task, ...change }, usualOf(task));
+// Whether its place or length is only this one's.
+export const isMovedOnce = (task) => {
+  const [usual, now] = [usualOf(task), nowOf(task)];
+  return !same(usual.place, now.place) || usual.minutes !== now.minutes;
+};
+
+// For the message after a quick move, as for repeating events.
+export const thisOne = (task) => (ruleOf(task) ? ' this one' : '');
+export const othersStay = (task) => (ruleOf(task) ? '. The others stay the same.' : '');
+
 // A next copy nobody has touched since it came up: not done, not deleted, never saved again.
 export const untouchedCopy = (t) => !!t && !t.doneAt && !t.deleted && (t.updatedAt ?? 0) <= (t.createdAt ?? 0);
 
 // The next copy of a repeating task once it's checked off on `doneKey`, or null when the
 // repeat has ended. "On its schedule" skips days already past, so a late check-off
-// doesn't bring up a pile of missed copies.
+// doesn't bring up a pile of missed copies. It goes at its usual time, wherever this one was moved,
+// or waits in To be scheduled if the task's own limits were changed since and that time no longer fits.
 export function nextTask(task, doneKey, today) {
   const rule = ruleOf(task);
   if (!rule) return null;
@@ -163,14 +208,22 @@ export function nextTask(task, doneKey, today) {
     from = anchor;
   }
   const shift = diffDays(on, next);
-  const sched = task.scheduled ? addDays(task.scheduled.date, shift) : null;
-  const { id, createdAt, updatedAt, doneAt, nextId, skippedOn, ...rest } = task;
-  return {
+  const { place, minutes } = usualOf({ ...task, on });
+  const sched = place ? addDays(next, place.day) : null;
+  const { id, createdAt, updatedAt, doneAt, nextId, skippedOn, once, ...rest } = task;
+  const copy = {
     ...rest,
     on: next,
     repeatFrom: from,
     deadline: task.deadline ? { ...task.deadline, date: addDays(task.deadline.date, shift) } : null,
-    scheduled: sched && sched >= today ? { date: sched, start: task.scheduled.start } : null,
+    minutes,
+    scheduled: sched && sched >= today ? { date: sched, start: place.start } : null,
     doneAt: null,
   };
+  // A time that fitted this one's own day is fine: some of a repeat's days can fall outside "Mon to Fri".
+  const fits = (t, day) => checkPlacement(t, day, place.start).ok;
+  if (copy.scheduled && isMovedOnce({ ...task, on }) && !fits(copy, sched) && !fits({ ...task, minutes }, addDays(on, place.day))) {
+    copy.scheduled = null;
+  }
+  return copy;
 }

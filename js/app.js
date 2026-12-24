@@ -11,6 +11,7 @@ import * as money from './views/money.js';
 import { keepUp } from './views/plans.js';
 import * as categories from './views/categories.js';
 import * as magnetism from './views/life.js';
+import * as plans from './views/tree.js';
 import * as records from './views/records.js';
 import * as settings from './views/settings.js';
 import * as gate from './views/lock.js';
@@ -20,47 +21,27 @@ import * as google from './google.js';
 import * as notify from './notify.js';
 import {
   esc, runAction, setRenderer, takePendingFocus, dialog, closeDialog, requestClose, keepEditing, isDirty, parkDialog, unparkDialog,
-  toast, clearToast, setOnProblem, sayProblem,
+  toast, clearToast, setOnProblem, sayProblem, focusKey,
 } from './ui.js';
+import { arrive, onTrip } from './jump.js';
 import { icon } from './icons.js';
 import { todayKey, nowMinutes } from './dates.js';
 import { useSchoolDays } from './holidays.js';
 
-const VIEWS = { today, week, month, year, tasks, money, magnetism, records, categories, settings };
-const TITLES = { today: 'Today', week: 'Week', month: 'Month', year: 'Year', tasks: 'Tasks', money: 'Money', magnetism: 'Magnetism', records: 'Records', categories: 'Categories', settings: 'Settings' };
-// Week, Month and Year sit under one item in the main menu.
-const NAV_OF = { month: 'week', year: 'week' };
+const VIEWS = { today, week, month, year, tasks, money, magnetism, plans, records, categories, settings };
+const TITLES = { today: 'Today', week: 'Week', month: 'Month', year: 'Year', tasks: 'Tasks & Planning', money: 'Money', magnetism: 'Magnetism', plans: 'Tasks & Planning', records: 'Records', categories: 'Categories', settings: 'Settings' };
+// Week, Month and Year sit under one item in the main menu, and so do Tasks and Plans.
+const NAV_OF = { month: 'week', year: 'week', plans: 'tasks' };
 const main = document.getElementById('view');
 let current = null;
 let stamp = '';
 
-// The Magnetism tab was called Plans; old links still land on it.
-const MOVED = { plans: 'magnetism' };
-
 const routeName = () => {
-  let r = location.hash.slice(1);
-  if (MOVED[r]) {
-    r = MOVED[r];
-    history.replaceState(null, '', `#${r}`);
-  }
-  return VIEWS[r] ? r : 'today';
+  const r = location.hash.slice(1);
+  return Object.hasOwn(VIEWS, r) ? r : 'today';
 };
 
 document.querySelectorAll('[data-icon]').forEach((a) => a.insertAdjacentHTML('afterbegin', icon(a.dataset.icon)));
-
-// A selector that finds the same control again after the screen is redrawn.
-function focusKey(el) {
-  if (!el || el === main || !main.contains(el)) return null;
-  if (el.id) return `#${CSS.escape(el.id)}`;
-  if (el.name && el.value) return `[name="${CSS.escape(el.name)}"][value="${CSS.escape(el.value)}"]`;
-  const { action, id, value, date } = el.dataset;
-  if (!action) return null;
-  let sel = `[data-action="${action}"]`;
-  if (id) sel += `[data-id="${CSS.escape(id)}"]`;
-  if (date) sel += `[data-date="${CSS.escape(date)}"]`;
-  if (value) sel += `[data-value="${CSS.escape(value)}"]`;
-  return sel;
-}
 
 function renderGate() {
   if (current !== 'gate') clearToast(); // it can name what was just added
@@ -79,7 +60,7 @@ function renderGate() {
 // and Settings with its backup, still open.
 function brokenScreen(name, err) {
   return `<section class="page">
-    <header class="page-head"><div><h1>${TITLES[name]}</h1></div></header>
+    <header class="page-head"><div><h1>${esc(TITLES[name])}</h1></div></header>
     <p class="set-note is-warn">Something saved in Bearings can't be shown, so this screen didn't open. Nothing was deleted.</p>
     <p>Your other screens still work.${name === 'settings' ? '' : ' You can download a backup in <a href="#settings">Settings</a>.'}</p>
     <p class="hint">What went wrong: ${esc(err?.message || String(err))}</p>
@@ -124,7 +105,7 @@ function render() {
     if (a.dataset.nav === (NAV_OF[name] || name)) a.setAttribute('aria-current', 'page');
     else a.removeAttribute('aria-current');
   });
-  document.title = `${TITLES[name]}, Bearings`;
+  document.title = `${name === 'plans' ? 'Plans, ' : ''}${TITLES[name]}, Bearings`;
 
   const pending = takePendingFocus();
   const target = (pending && document.getElementById(pending)) || (key && main.querySelector(key));
@@ -138,6 +119,7 @@ function render() {
   current = name;
   // Something was half typed when it locked: open it again as it was.
   if (unlocked && unparkDialog()) toast('Picked up where you left off');
+  arrive();
 }
 
 /* ---------- Events ---------- */
@@ -258,6 +240,8 @@ document.addEventListener('visibilitychange', () => {
 });
 
 window.addEventListener('hashchange', render);
+// Back from a jump link that led somewhere on the same screen: the address stays the same, so only this tells.
+window.addEventListener('popstate', () => { if (onTrip() && routeName() === current) render(); });
 setRenderer(render);
 setOnProblem((err) => {
   console.error(err);

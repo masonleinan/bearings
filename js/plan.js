@@ -136,11 +136,13 @@ export function busyOn(state, date, exceptTaskId) {
 
 const overlaps = (busy, start, end) => busy.some((b) => start < b.end && end > b.start);
 
+// The first free time on `date` from `fromMin` until midnight. Any hour counts, so a caller that
+// starts from 0 can get 12am.
 export function findFreeSlot(state, task, date, fromMin, opts = {}) {
   const len = task.minutes > 0 ? task.minutes : 30;
   const busy = busyOn(state, date, task.id);
   const first = Math.max(ceilTo(fromMin), task.window ? task.window.start : 0);
-  const last = Math.min(opts.dayEnd ?? 22 * 60, task.window ? task.window.end : 24 * 60);
+  const last = task.window ? task.window.end : 24 * 60;
   for (let s = first; s + len <= last; s += 15) {
     if (overlaps(busy, s, s + len)) continue;
     if (checkPlacement(task, date, s, opts).ok) return { date, start: s };
@@ -148,24 +150,33 @@ export function findFreeSlot(state, task, date, fromMin, opts = {}) {
   return null;
 }
 
+// The first free time on `date` from `near` on. Only when nothing later is free, the last one before it.
+function slotNear(state, task, date, near, opts) {
+  const len = task.minutes > 0 ? task.minutes : 30;
+  const busy = busyOn(state, date, task.id);
+  // Quarter hours, and quarter hours from the start of the task's own time limits.
+  const starts = [near];
+  for (const first of [0, task.window?.start ?? 0]) {
+    for (let s = first; s + len <= 24 * 60; s += 15) starts.push(s);
+  }
+  starts.sort((a, b) => (a < near) - (b < near) || Math.abs(a - near) - Math.abs(b - near));
+  const start = starts.find((s) => !overlaps(busy, s, s + len) && checkPlacement(task, date, s, opts).ok);
+  return start == null ? null : { date, start };
+}
+
 export function laterToday(state, task, today, nowMin) {
   const overdue = deadlineState(task, today, nowMin) === 'overdue';
   return findFreeSlot(state, task, today, nowMin + 1, { today, ignoreDeadline: overdue });
 }
 
-// The next day after today that has room, keeping the same start time when it's free.
+// The next day after today that has room: the same start time when it's free, or the next free
+// time that day.
 export function nextDaySlot(state, task, today, nowMin, maxDays = 14) {
   const overdue = deadlineState(task, today, nowMin) === 'overdue';
   const opts = { today, ignoreDeadline: overdue };
-  const len = task.minutes || 30;
   const preferred = task.scheduled?.start ?? task.window?.start ?? 9 * 60;
   for (let i = 1; i <= maxDays; i++) {
-    const date = addDays(today, i);
-    const busy = busyOn(state, date, task.id);
-    if (!overlaps(busy, preferred, preferred + len) && checkPlacement(task, date, preferred, opts).ok) {
-      return { date, start: preferred };
-    }
-    const slot = findFreeSlot(state, task, date, 8 * 60, opts);
+    const slot = slotNear(state, task, addDays(today, i), preferred, opts);
     if (slot) return slot;
   }
   return null;

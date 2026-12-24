@@ -21,7 +21,7 @@ import { icon } from '../icons.js';
 import { openTaskEditor, openEventEditor } from '../editors.js';
 import { withUndo } from '../undo.js';
 import { focusDay, setFocus, tabs } from './calendar.js';
-import { ruleOf } from '../repeat.js';
+import { ruleOf, changeOnce, thisOne, othersStay } from '../repeat.js';
 import { holidayLine } from '../holidays.js';
 
 const H = 48; // pixels per hour
@@ -438,7 +438,8 @@ async function saveResize(d) {
   if (d.kind === 'task') {
     const t = findTask(d.id);
     if (!t?.scheduled) return null;
-    await save('tasks', { ...t, minutes: d.end - d.start, scheduled: { ...t.scheduled, start: d.start } });
+    await save('tasks', changeOnce(t, { minutes: d.end - d.start, scheduled: { ...t.scheduled, start: d.start } }));
+    if (ruleOf(t)) return `This one is now ${range}${othersStay(t)}`;
     return `${t.title}: ${range}, ${lengthText(d.end - d.start)}`;
   }
   const ev = findEvent(d.id);
@@ -473,16 +474,16 @@ function endDrag() {
 async function dropTask(d, v) {
   const t = findTask(d.id);
   if (!t || (t.scheduled && t.scheduled.date === v.date && t.scheduled.start === v.start)) return null;
-  await save('tasks', { ...t, scheduled: { date: v.date, start: v.start } });
+  await save('tasks', changeOnce(t, { scheduled: { date: v.date, start: v.start } }));
   const today = todayKey();
   const when = `${dayWord(v.date, today)} at ${fmtTime(v.start)}`;
-  const verb = t.scheduled ? 'Moved to' : 'Scheduled for';
+  const verb = `${t.scheduled ? 'Moved' : 'Scheduled'}${thisOne(t)} ${t.scheduled ? 'to' : 'for'}`;
   // Warn when the finish lands within two hours of the deadline.
   const slack = t.deadline ? diffDays(v.date, t.deadline.date) * 1440 + (t.deadline.min ?? 1440) - v.end : null;
   if (slack != null && slack >= 0 && slack <= 120) {
-    return `${verb} ${when}, close to when it's due (${lowerFirst(deadlineLabel(t.deadline, today))})`;
+    return `${verb} ${when}, close to when it's due (${lowerFirst(deadlineLabel(t.deadline, today))})${othersStay(t)}`;
   }
-  return `${verb} ${when}`;
+  return `${verb} ${when}${othersStay(t)}`;
 }
 
 async function dropEvent(d, v) {
@@ -573,8 +574,8 @@ document.addEventListener('pointerup', async (e) => {
     const t = findTask(d.id);
     if (t?.scheduled) {
       await withUndo(async () => {
-        await save('tasks', { ...t, scheduled: null });
-        return 'Moved to To be scheduled';
+        await save('tasks', changeOnce(t, { scheduled: null }));
+        return `Moved${thisOne(t)} to To be scheduled${othersStay(t)}`;
       });
     }
   }

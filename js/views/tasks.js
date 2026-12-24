@@ -1,4 +1,5 @@
-// Tasks: everything on the list, split by whether it has a time yet.
+// Tasks: everything on the list, split by whether it has a time yet. Plans (tree.js) is the other side
+// of Tasks & Planning.
 
 import { live, category } from '../store.js';
 import { colorOf, NEUTRAL } from '../palette.js';
@@ -7,6 +8,7 @@ import { esc, onAction, rerender } from '../ui.js';
 import { comesUpLater } from '../plan.js';
 import { dayWord } from '../dates.js';
 import { quickBox, afterQuickBox } from './quickadd.js';
+import { planTabs, needsLine } from './planning.js';
 
 let filter = 'all'; // 'all', 'none', or a category id
 
@@ -49,10 +51,13 @@ export function render(ctx) {
   return `<section class="page page-tasks">
     <header class="page-head">
       <div>
-        <h1>Tasks</h1>
+        <h1>Tasks &amp; Planning</h1>
         <p class="lede">${plural(waiting.length + scheduled.length, 'open task')}${filter === 'all' ? '' : cat ? ` in ${esc(cat.name)}` : ' with no category'}</p>
       </div>
+      ${planTabs('tasks')}
     </header>
+
+    ${needsLine(ctx.today)}
 
     ${quickBox({ categoryId: cat?.id ?? null, name: cat?.name })}
 

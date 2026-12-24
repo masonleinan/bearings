@@ -4,7 +4,7 @@ import { state, save, live, stableId } from '../store.js';
 import { CASH_SPENT, TIPS, currentBalance } from '../budget.js';
 import { cashAccounts, tipAccounts, countResult, tipsToAsk, tipsSummary } from '../cash.js';
 import { fmtMoney, fmtSigned, parseMoney } from '../money.js';
-import { esc, onAction, openDialog, closeDialog } from '../ui.js';
+import { esc, onAction, openDialog } from '../ui.js';
 import { withUndo } from '../undo.js';
 import { todayKey, nowMinutes, fmtRangeShort, dayWord, toKey } from '../dates.js';
 import { catOptions, sortAll } from './budget.js';
@@ -93,7 +93,7 @@ function countDialog(a) {
     const c = parseMoney(f.amount.value);
     if (c == null) return showError(form, 'Type the amount, like 240.00.');
     const counted = Math.abs(c);
-    await withUndo(async () => {
+    await withUndo(async (close) => {
       const now = Date.now();
       if (!a) {
         await save('accounts', {
@@ -101,14 +101,14 @@ function countDialog(a) {
           balance: { amount: counted, asOf: today, by: 'hand', setAt: now },
         });
         await sortAll();
-        closeDialog();
+        close();
         return `Tracking ${fmtMoney(counted)} in cash`;
       }
       const fresh = account(a.id);
       const r = countResult(fresh, state.transactions, counted);
       if (r.expected == null) {
         await save('accounts', { ...fresh, countedAt: today, balance: { amount: counted, asOf: today, by: 'hand', setAt: now } });
-        closeDialog();
+        close();
         return `Counted ${fmtMoney(counted)}`;
       }
       if (r.diff) {
@@ -119,7 +119,7 @@ function countDialog(a) {
         }, { quiet: true });
       }
       await save('accounts', { ...fresh, countedAt: today });
-      closeDialog();
+      close();
       if (!r.diff) return `Counted ${fmtMoney(counted)}, as expected`;
       return r.diff < 0
         ? `Counted ${fmtMoney(counted)}: ${fmtMoney(-r.diff)} added to Cash spending`
@@ -183,11 +183,11 @@ function entryDialog(kind) {
     if (!c) return showError(form, 'Type the amount, like 45.00.');
     const date = f.date.value || today;
     if (date > today) return showError(form, "That date hasn't come yet.");
-    await withUndo(async () => {
+    await withUndo(async (close) => {
       if (tips) {
         const key = f.shift?.value ? f.shift.value.split('|').slice(0, 2).join('|') : null;
         const msg = await addTips(Math.abs(c), date, key, f.into?.value);
-        closeDialog();
+        close();
         return msg;
       }
       const a = cashList()[0];
@@ -195,7 +195,7 @@ function entryDialog(kind) {
         accountId: a.id, date, amount: -Math.abs(c), description: f.what.value.trim() || 'Cash', source: 'hand', note: '',
         categoryId: f.cat.value || null, sortedBy: f.cat.value ? 'hand' : null,
       });
-      closeDialog();
+      close();
       return `Added ${fmtMoney(Math.abs(c))} spent in cash`;
     });
   });

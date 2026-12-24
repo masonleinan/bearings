@@ -26,6 +26,21 @@ export const setRenderer = (fn) => {
 };
 export const rerender = () => renderer?.();
 
+// A selector that finds the same control again after the screen is redrawn.
+export function focusKey(el) {
+  const main = document.getElementById('view');
+  if (!el || el === main || !main?.contains(el)) return null;
+  if (el.id) return `#${CSS.escape(el.id)}`;
+  if (el.name && el.value) return `[name="${CSS.escape(el.name)}"][value="${CSS.escape(el.value)}"]`;
+  const { action, id, value, date } = el.dataset;
+  if (!action) return null;
+  let sel = `[data-action="${action}"]`;
+  if (id) sel += `[data-id="${CSS.escape(id)}"]`;
+  if (date) sel += `[data-date="${CSS.escape(date)}"]`;
+  if (value) sel += `[data-value="${CSS.escape(value)}"]`;
+  return sel;
+}
+
 let pendingFocus = null;
 export const focusAfterRender = (id) => {
   pendingFocus = id;
@@ -36,8 +51,8 @@ export function takePendingFocus() {
   return id;
 }
 
-// A short message at the bottom. action: { label, run } adds a button, like Undo, and keeps the
-// message up longer; it stays while the pointer is over it.
+// A short message at the bottom. action: { label, run }, or a list of them, adds a button, like Undo,
+// and keeps the message up longer; it stays while the pointer is over it.
 let toastTimer = 0;
 let toastHover = false;
 let toastFocus = false;
@@ -85,34 +100,79 @@ export function toast(message, action = null) {
   text.textContent = message;
   toastFocus = false; // the button it was on is gone
   el.replaceChildren(text);
-  if (action) {
+  const actions = [action].flat().filter(Boolean);
+  for (const a of actions) {
     const b = document.createElement('button');
     b.type = 'button';
     b.className = 'toast-act';
-    b.textContent = action.label;
+    b.textContent = a.label;
     b.addEventListener('click', () => {
       hideToast();
-      action.run();
+      a.run();
     });
     el.append(b);
   }
-  el.classList.toggle('has-action', !!action);
+  el.classList.toggle('has-action', !!actions.length);
   el.classList.add('show');
-  toastFor(action ? 6000 : 3200);
+  toastFor(actions.length > 1 ? 10000 : actions.length ? 6000 : 3200); // more to read, more time
 }
 
 export const dialog = () => document.getElementById('dlg');
 
+// While what's in the open dialog is being saved, pressing one of its buttons again does nothing, or it would
+// be saved twice and Undo would take back only the second. Closing it still works. Every save goes through
+// here (undo.js), and if it fails the buttons work again.
+// work gets close(), which closes the form it saves, and not another one opened while it was saving.
+const saving = new WeakSet();
+const inFront = () => dialog()?.open && dialog().firstElementChild;
+export async function savingOnce(work) {
+  const form = inFront();
+  const close = () => { if (form && form === inFront()) closeDialog(); };
+  if (!form || saving.has(form)) return work(close);
+  saving.add(form);
+  form.setAttribute('aria-busy', 'true');
+  try {
+    return await work(close);
+  } finally {
+    saving.delete(form);
+    form.removeAttribute('aria-busy');
+  }
+}
+function pressedAgain(e) {
+  const b = e.type === 'click' ? e.target.closest?.('button') : null;
+  if (e.type === 'click' && (!b || !dialog()?.contains(b) || /^(close|keep|discard)$/.test(b.dataset.role))) return;
+  // The second press of a double click isn't for a step or a question that came up under it.
+  const second = b?.type === 'submit' && e.detail > 1;
+  if (!second && !(dialog()?.contains(e.target) && saving.has(inFront()))) return;
+  e.preventDefault();
+  e.stopImmediatePropagation();
+}
+for (const type of ['click', 'submit']) document.addEventListener(type, pressedAgain, true);
+
 // Unsaved changes: the dialog's fields as they were once it was set up, to compare against.
 // Fields inside [data-no-draft] (a search box, say) don't count.
 let clean = null;
-const fieldState = (d) =>
-  [...d.querySelectorAll('input, select, textarea')]
-    .filter((e) => !e.closest('[data-no-draft], .discard-bar'))
-    .map((e) => (/checkbox|radio/.test(e.type) ? e.checked : e.value))
-    .join('\u0001');
+let setups = 0; // which opening the clean copy is still to be taken for
+export const fieldsOf = (d) => [...d.querySelectorAll('input, select, textarea')].filter((e) => !e.closest('[data-no-draft], .discard-bar'));
+const fieldState = (d) => fieldsOf(d).map((e) => (/checkbox|radio/.test(e.type) ? e.checked : e.value));
 export const markClean = () => { clean = fieldState(dialog()); };
-export const isDirty = () => dialog().open && clean != null && fieldState(dialog()) !== clean;
+export const isDirty = () => dialog().open && clean != null && fieldState(dialog()).join('\u0001') !== clean.join('\u0001');
+// The form as it is now is what counts as unchanged, though it was only just opened.
+export function startFrom() {
+  setups++;
+  markClean();
+}
+
+// What the open form says, as a Map by field: radios of one name are one field, each box to tick is its own.
+export const fieldKey = (e) => (e.type === 'checkbox' ? `${e.name}|${e.value}` : e.name);
+export function fieldValues(values = fieldState(dialog())) {
+  const out = new Map();
+  fieldsOf(dialog()).forEach((e, i) => {
+    if (e.type !== 'radio') out.set(fieldKey(e), values[i]);
+    else if (values[i]) out.set(e.name, e.value);
+  });
+  return out;
+}
 
 // How tall the footer is, for the styles: what you tab to stops above it, not behind it. The question
 // about unsaved changes covers the footer, so while it's there it counts too.
@@ -143,7 +203,8 @@ export function openDialog(html) {
   watchFooter();
   d.querySelector('[autofocus]')?.focus();
   // The caller fills in and wires the dialog right after this; take the clean copy once it has.
-  queueMicrotask(() => { if (d.open) markClean(); });
+  const mine = ++setups;
+  queueMicrotask(() => { if (d.open && mine === setups) markClean(); });
   return d;
 }
 
@@ -186,26 +247,44 @@ export function keepEditing() {
   d.querySelector('.title-input, input, select, textarea')?.focus({ preventScroll: true });
 }
 
+// What the open form said when it was drawn, and what it says now, each as fieldValues() gives it.
+export const typedIn = () => ({ was: fieldValues(clean || undefined), now: fieldValues() });
+
+// Takes what's in the open dialog out, just as it is, and closes it. Null when none is open.
+export function setAside() {
+  const d = dialog();
+  if (!d.open) return null;
+  const dirty = isDirty();
+  d.querySelector('.discard-bar')?.remove();
+  const kept = { nodes: [...d.childNodes], clean, dirty, scroll: d.scrollTop, ...typedIn() };
+  d.replaceChildren();
+  closeDialog();
+  return kept;
+}
+export function putBack(kept) {
+  const d = dialog();
+  setups++;
+  d.replaceChildren(...kept.nodes);
+  clean = kept.clean;
+  if (!d.open) d.showModal();
+  watchFooter();
+  d.scrollTop = kept.scroll;
+}
+
 // Locking while something is half typed: set the dialog aside, off screen and never stored,
 // and put it back once Bearings is unlocked again.
 let parked = null;
 export function parkDialog() {
   const d = dialog();
   if (!isDirty() || d.querySelector('input[type="password"], form[data-form^="set-"]:not([data-form="set-breaks"], [data-form="set-alerts-on"])')) return false;
-  d.querySelector('.discard-bar')?.remove();
-  parked = { nodes: [...d.childNodes], clean };
-  d.replaceChildren();
+  parked = setAside();
   return true;
 }
 export function unparkDialog() {
   if (!parked) return false;
-  const d = dialog();
-  d.replaceChildren(...parked.nodes);
-  clean = parked.clean;
+  putBack({ ...parked, scroll: 0 });
   parked = null;
-  if (!d.open) d.showModal();
-  watchFooter();
-  d.querySelector('.title-input, input, select, textarea')?.focus({ preventScroll: true });
+  dialog().querySelector('.title-input, input, select, textarea')?.focus({ preventScroll: true });
   return true;
 }
 

@@ -8,7 +8,7 @@ import {
 } from '../plans.js';
 import { currentBalance } from '../budget.js';
 import { fmtMoney, parseMoney } from '../money.js';
-import { esc, onAction, openDialog, closeDialog, markClean } from '../ui.js';
+import { esc, onAction, openDialog, markClean } from '../ui.js';
 import { icon } from '../icons.js';
 import { withUndo } from '../undo.js';
 import { todayKey, diffDays, dayWord, MONTH_SHORT } from '../dates.js';
@@ -229,16 +229,16 @@ function billDialog(b) {
       from: billFromAfterEdit(b, f.due.value, next, !!b && oftenValue(b.repeat) === f.often.value),
       key: billKey(f.key.value),
     };
-    await withUndo(async () => {
+    await withUndo(async (close) => {
       await save('moneyPlans', record);
-      closeDialog();
+      close();
       return b ? 'Bill saved' : `Added ${name}`;
     });
   });
   wireDelete(d.querySelector('[data-role="delete"]'), async () => {
-    await withUndo(async () => {
+    await withUndo(async (close) => {
       await save('moneyPlans', { ...b, deleted: true });
-      closeDialog();
+      close();
       return `Deleted ${b.name}`;
     });
   });
@@ -449,17 +449,17 @@ function plannedDialog(p) {
     const cents = parseMoney(f.amount.value);
     if (cents == null || cents === 0) return showError(form, 'Type the amount, like 120.');
     if (!f.date.value) return showError(form, 'Pick the date it\'s due.');
-    await withUndo(async () => {
+    await withUndo(async (close) => {
       const saved = await save('moneyPlans', { ...(p || { kind: 'planned', doneAt: null }), name, amount: Math.abs(cents), date: f.date.value, from });
       if (p && f.paid.checked !== paid) await setPlannedPaid(saved, f.paid.checked);
-      closeDialog();
+      close();
       return p ? 'Saved' : `Planned ${name}`;
     });
   });
   wireDelete(d.querySelector('[data-role="delete"]'), async () => {
-    await withUndo(async () => {
+    await withUndo(async (close) => {
       await save('moneyPlans', { ...p, deleted: true });
-      closeDialog();
+      close();
       return `Deleted ${p.name}`;
     });
   });
@@ -544,18 +544,18 @@ function goalDialog(g) {
     if (cents == null || cents === 0) return showError(form, 'Type the target, like 1000.');
     const sh = form.querySelector('[data-show="share"]').hidden ? { share: g?.share ?? null } : readShare();
     if (sh.error) return showError(form, sh.error);
-    await withUndo(async () => {
+    await withUndo(async (close) => {
       await save('moneyPlans', {
         ...(g || { kind: 'goal' }), name, target: Math.abs(cents), accountId: f.account.value, share: sh.share, by: f.by.value || null,
       });
-      closeDialog();
+      close();
       return g ? 'Goal saved' : `Added ${name}`;
     });
   });
   wireDelete(d.querySelector('[data-role="delete"]'), async () => {
-    await withUndo(async () => {
+    await withUndo(async (close) => {
       await save('moneyPlans', { ...g, deleted: true });
-      closeDialog();
+      close();
       return `Deleted ${g.name}`;
     });
   });

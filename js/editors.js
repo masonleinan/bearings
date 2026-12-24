@@ -2,15 +2,17 @@
 
 import { save, remove, live, category, state, findTask, findEvent } from './store.js';
 import { colorOf } from './palette.js';
-import { esc, openDialog, closeDialog, closeFor, isDirty, lowerFirst, errorText, setError, roomFor } from './ui.js';
+import { esc, openDialog, dialog, closeFor, isDirty, lowerFirst, setError, roomFor } from './ui.js';
 import {
-  DAY_SHORT, WEEK_ORDER, todayKey, nowMinutes, parseTime, timeValue, parseEnd, endValue, fmtLong, weekday, defaultStart, keepLength, addDays,
+  DAY_SHORT, DAY_LONG, WEEK_ORDER, todayKey, nowMinutes, parseTime, timeValue, parseEnd, endValue, fmtTime, fmtLong, weekday, defaultStart, keepLength, addDays,
 } from './dates.js';
-import { timingLabel, checkPlacement, deadlineState } from './timing.js';
-import { UNITS, ruleOf, sameRule, anchorOf, describeRule, monthChoices } from './repeat.js';
+import { timingLabel, daysLabel, checkPlacement, deadlineState } from './timing.js';
+import { UNITS, ruleOf, sameRule, anchorOf, describeRule, monthChoices, usualOf, keepUsual, isMovedOnce, nextTask } from './repeat.js';
 import { icon } from './icons.js';
 import { withUndo } from './undo.js';
-import { toggleDone, skipTask } from './done.js';
+import { changeDone, skipTask } from './done.js';
+import { origins } from './jump.js';
+import { bringBack, catchUp } from './aside.js';
 import { dayChange, followSeries, withDayChange, scopeSwap, movedDays } from './plan.js';
 
 const LENGTHS = [15, 30, 45, 60, 90, 120, 180, 240];
@@ -161,7 +163,8 @@ export function firstWeeklyDay(rule, today) {
   return rule.until && on > rule.until ? null : on;
 }
 
-function readTask(form, base) {
+// onlyThis: whether its time and length are only this one's, or the later ones' too.
+export function readTask(form, base, onlyThis = form.elements.onlyThis?.checked) {
   const f = form.elements;
   const days = checkedDays(form);
   const ws = parseTime(f.wStart.value);
@@ -170,7 +173,7 @@ function readTask(form, base) {
     checkedValue(form, 'sched') === 'set' && f.sDate.value && f.sTime.value
       ? { date: f.sDate.value, start: parseTime(f.sTime.value) }
       : null;
-  return {
+  const t = {
     ...base,
     title: f.title.value.trim(),
     categoryId: checkedValue(form, 'categoryId') || null,
@@ -184,6 +187,44 @@ function readTask(form, base) {
     overlapOk: f.overlapOk.checked,
     ...readTaskRepeat(form, base),
   };
+  return keepUsual(t, onlyThis ? usualOf(base) : {});
+}
+
+// What the form says about the next one, for `t` as it would be saved: { place, length }, each a sentence,
+// or null when there's no next one. Only what's true whichever day this one is checked off.
+//   onlyThis: the box is ticked; was: what the later ones usually do now ({ place, minutes }).
+function nextWords(t, onlyThis, was, today) {
+  const had = t.nextId ? findTask(t.nextId) : null;
+  if (had && !had.deleted) return { place: "The next one has already come up. Saving here doesn't change it.", length: null };
+  if (t.doneAt || !nextTask(t, today, today)) return null;
+  const { place, minutes } = usualOf(t);
+  const changed = isMovedOnce(keepUsual(t, was));
+  const long = lengthLabel(minutes);
+  const length = !onlyThis ? `The later ones ${minutes === was.minutes ? 'take' : 'change to'} ${long} too.`
+    : t.minutes === minutes ? `The next one takes ${long} too.`
+    : `Only this one. The next one goes back to ${long}. To change them all, turn off "Only this one" under Schedule.`;
+  const wait = `${onlyThis ? 'waits' : 'wait'} in To be scheduled`;
+  if (!place) return { place: onlyThis ? `The next one ${wait}, ${long}.` : `The later ones ${changed ? 'change too: they ' : ''}${wait}, ${long}.`, length };
+  // The weekdays it can land on, when its rule says which.
+  const rule = ruleOf(t);
+  const weekdays = rule.unit === 'week' && rule.after !== 'done'
+    ? (rule.days.length ? rule.days : [weekday(anchorOf(t))]).map((d) => (((d + place.day) % 7) + 7) % 7) : null;
+  const label = weekdays?.length === 1 ? `${DAY_LONG[weekdays[0]]}s` : weekdays && daysLabel(weekdays).replace('Weekends', 'weekends');
+  const n = Math.abs(place.day);
+  const day = n ? `${n === 1 ? 'the day' : `${n} days`} ${place.day > 0 ? 'after' : 'before'}` : 'on the day';
+  const time = fmtTime(place.start);
+  const spot = label ? `${label} at ${time}` : `${time} ${day} ${onlyThis ? 'it' : 'each'} comes up`;
+  // As in nextTask: a usual time that no longer fits the limits set here isn't used.
+  const fits = (days) => checkPlacement({ ...t, minutes, days }, addDays(t.on, place.day), place.start).ok;
+  let unless = place.day < 0 ? `, or ${wait} if that day has gone by` : '';
+  if (isMovedOnce(t) && !fits(t.days)) {
+    const lands = weekdays || WEEK_ORDER;
+    const allowed = fits([]) ? lands.filter((d) => t.days.includes(d)) : [];
+    if (!allowed.length) return { place: `The next one ${wait}, ${long}. Its usual time, ${spot}, doesn't fit the limits set here.`, length };
+    if (allowed.length < lands.length) unless = `, or ${wait} if that doesn't fit the limits set here`;
+  }
+  const lead = onlyThis ? 'The next one goes back to' : changed ? 'The later ones change too:' : 'The later ones go to';
+  return { place: `${lead} ${spot}, ${long}${unless}.`, length };
 }
 
 function readTaskRepeat(form, base) {
@@ -206,6 +247,10 @@ function validateTask(form, base, original) {
   }
   if (t.window && !windowFits(t.window, t.minutes)) {
     return { error: `The time window is shorter than the task. Make it at least ${lengthLabel(t.minutes)}, or the task shorter.` };
+  }
+  const usually = usualOf(t).minutes;
+  if (t.window && !windowFits(t.window, usually)) {
+    return { error: `The time window is shorter than the task's usual ${lengthLabel(usually)}. Make it at least that long, or turn off Only this one.` };
   }
   if (f.hasDeadline.checked && !t.deadline) return { error: 'Pick a due date, or turn off Due by.' };
   if (t.repeat) {
@@ -242,6 +287,7 @@ function previewRow(t, today) {
 }
 
 export function openTaskEditor(task, preset = {}) {
+  if (task && bringBack('task', task, () => openTaskEditor(task, preset), { asItWas: !preset.focusSchedule })) return;
   const today = todayKey();
   const t = task
     ? { ...task }
@@ -269,10 +315,12 @@ export function openTaskEditor(task, preset = {}) {
     <label class="field"><span class="label">Task</span>
       <input name="title" class="title-input" value="${esc(t.title)}" placeholder="Call the dentist" autocomplete="off" maxlength="200"></label>
     ${typedLine(t)}
+    ${task ? origins('task', task) : ''}
     <div class="field"><span class="label" id="tcat">Category</span>
       <div class="cat-chips" role="radiogroup" aria-labelledby="tcat">${categoryChips(t.categoryId)}</div></div>
     <label class="field field-inline"><span class="label">Takes about</span>
       <select name="minutes">${minutes.map((m) => `<option value="${esc(m)}" ${m === t.minutes ? 'selected' : ''}>${lengthLabel(m)}</option>`).join('')}</select></label>
+    ${task && rule ? '<p class="hint" data-role="once-length" hidden></p>' : ''}
     <fieldset class="field">
       <legend class="label">When it can be done</legend>
       <div class="day-chips" role="group" aria-label="Days it can be done">${dayChips(t.days || [])}</div>
@@ -307,6 +355,8 @@ export function openTaskEditor(task, preset = {}) {
         <input type="date" name="sDate" value="${esc(t.scheduled?.date)}" aria-label="Scheduled day">
         <span>at</span>
         <input type="time" name="sTime" step="900" value="${t.scheduled ? timeValue(t.scheduled.start) : ''}" aria-label="Scheduled time"></label>
+      ${task && rule ? `<label class="opt"><input type="checkbox" name="onlyThis" ${preset.focusSchedule || isMovedOnce(t) ? 'checked' : ''}><span>Only this one</span>
+        <small data-role="once-next"></small></label>` : ''}
       <label class="opt"><input type="checkbox" name="overlapOk" ${t.overlapOk ? 'checked' : ''}><span>Skip overlap warnings</span>
         <small>No warning when this and something else share a time</small></label>
     </fieldset>
@@ -325,6 +375,15 @@ export function openTaskEditor(task, preset = {}) {
   const f = form.elements;
   const preview = () => {
     form.querySelector('.preview').innerHTML = previewRow(readTask(form, t), today);
+    if (f.onlyThis) sayOnce();
+  };
+  // What the next one will do, as things are set here now.
+  const sayOnce = () => {
+    const words = nextWords(readTask(form, t), f.onlyThis.checked, usualOf(t), today);
+    form.querySelector('[data-role="once-next"]').textContent = words?.place || '';
+    const length = form.querySelector('[data-role="once-length"]');
+    length.hidden = !words?.length;
+    length.textContent = words?.length || '';
   };
   // Typing into a sub-field turns its option on.
   const turnOn = (inputs, box) => inputs.forEach((i) => i.addEventListener('input', () => { box.checked = true; }));
@@ -392,52 +451,63 @@ export function openTaskEditor(task, preset = {}) {
   form.addEventListener('change', preview);
   preview();
 
+  // The task to save, or null when the form says what's wrong. Saved somewhere else since it was opened,
+  // the form first catches up with that. words: what to add to the message then.
+  const check = () => {
+    const now = task ? latest(task, findTask) : null;
+    const since = task && now.updatedAt !== task.updatedAt ? catchUp('task', () => openTaskEditor(now, preset)) : null;
+    const front = since ? dialog().querySelector('form') : form;
+    const result = since?.lost ? { error: 'Check it, then save again.' } : validateTask(front, now || t, since ? now : task);
+    if (!result.error) return { task: result.task, words: since?.words };
+    showError(front, result.error);
+    return null;
+  };
+
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
-    const result = validateTask(form, task ? latest(task, findTask) : t, task);
-    if (result.error) return showError(form, result.error);
-    await withUndo(async () => {
+    const result = check();
+    if (!result) return;
+    await withUndo(async (close) => {
       await save('tasks', result.task);
-      closeDialog();
+      close();
       preset.saved?.();
-      return task ? 'Task saved' : 'Task added';
+      return `${task ? 'Task saved' : 'Task added'}${result.words ? `. ${result.words}` : ''}`;
     }, { undone: preset.undone });
   });
 
   wireClose(d);
   // Deleting a repeating task ends the series, so the second click says so.
   wireDelete(d.querySelector('[data-role="delete"]'), () => (rule ? 'Delete all' : 'Confirm delete'), async () => {
-    await withUndo(async () => {
+    await withUndo(async (close) => {
       await remove('tasks', task.id);
-      closeDialog();
+      close();
       return rule ? 'Deleted. It won\'t come up again.' : 'Task deleted';
     });
   });
-  const skip = d.querySelector('[data-role="skip"]');
-  skip?.addEventListener('click', async () => {
-    const result = validateTask(form, latest(task, findTask), task);
-    if (result.error) return showError(form, result.error);
-    skip.disabled = true;
-    try {
-      await skipTask(result.task); // with any edits, so the next one has them too
-      closeDialog();
-    } finally {
-      skip.disabled = false;
-    }
+  // Both save what was typed too, so the next one has it as well, and one Undo takes back all of it.
+  d.querySelector('[data-role="skip"]')?.addEventListener('click', async () => {
+    const result = check();
+    if (!result) return;
+    await withUndo(async (close) => {
+      const words = await skipTask(result.task);
+      close();
+      return words;
+    });
   });
   d.querySelector('[data-role="done"]')?.addEventListener('click', async () => {
-    let current = latest(task, findTask);
-    if (isDirty()) {
-      const result = validateTask(form, current, task);
-      if (result.error) return showError(form, result.error);
-      try {
-        current = await save('tasks', result.task);
-      } catch (err) {
-        return showError(form, errorText(err));
+    const typed = isDirty();
+    const current = typed ? check()?.task : latest(task, findTask);
+    if (!current) return;
+    await withUndo(async (close) => {
+      let words = '';
+      if (!!current.doneAt === !!task.doneAt) words = await changeDone(current);
+      else if (typed) { // another device already did
+        await save('tasks', current);
+        words = 'Task saved';
       }
-    }
-    closeDialog();
-    if (!!current.doneAt === !!task.doneAt) await toggleDone(current); // unless another device already did
+      close();
+      return words;
+    });
   });
 
   if (preset.focusSchedule) {
@@ -602,7 +672,7 @@ export function openEventEditor(ev, preset = {}) {
       const err = ruleError(rule, startDate);
       if (err) return showError(form, err);
     }
-    await withUndo(async () => {
+    await withUndo(async (close) => {
       if (occ && scope() === 'one') {
         const date = f.date.value || occ;
         const cur = latest(ev, findEvent);
@@ -627,7 +697,7 @@ export function openEventEditor(ev, preset = {}) {
         }
         await save('events', rec);
       }
-      closeDialog();
+      close();
       preset.saved?.();
       return ev ? 'Event saved' : 'Event added';
     }, { undone: preset.undone });
@@ -638,7 +708,7 @@ export function openEventEditor(ev, preset = {}) {
     d.querySelector('[data-role="delete"]'),
     () => (occ && scope() === 'one' ? 'Delete this day' : 'Confirm delete'),
     async () => {
-      await withUndo(async () => {
+      await withUndo(async (close) => {
         if (occ && scope() === 'one') {
           const cur = latest(ev, findEvent);
           await save('events', { ...cur, exceptions: { ...(cur.exceptions || {}), [occ]: { cancelled: true } } });
@@ -646,7 +716,7 @@ export function openEventEditor(ev, preset = {}) {
           await remove('events', ev.id);
           for (const m of movedDays(state.events, ev.id)) await remove('events', m.id);
         }
-        closeDialog();
+        close();
         return 'Event deleted';
       });
     },

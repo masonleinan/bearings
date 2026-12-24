@@ -8,7 +8,7 @@ import {
 import { setAsideTotal, monthStartBalance } from '../plans.js';
 import { moneyLine } from './afford.js';
 import { fmtMoney, fmtSigned, parseMoney } from '../money.js';
-import { esc, onAction, openDialog, closeDialog, rerender, markClean } from '../ui.js';
+import { esc, onAction, openDialog, rerender, markClean } from '../ui.js';
 import { icon } from '../icons.js';
 import { withUndo } from '../undo.js';
 import { MONTH_LONG, todayKey } from '../dates.js';
@@ -292,9 +292,9 @@ function editDialog() {
       const c = list.find((x) => x.id === id);
       records.push({ ...(state.moneyCats.find((x) => x.id === id) || {}), id, name: c.name, kind: c.kind, budgets: c.budgets || {}, deleted: true });
     }
-    await withUndo(async () => {
+    await withUndo(async (close) => {
       if (records.length) await saveMany('moneyCats', records);
-      closeDialog();
+      close();
       return records.length ? 'Budgets saved' : 'Nothing changed';
     });
   });

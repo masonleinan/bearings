@@ -5,7 +5,7 @@ import { state, save, stableId } from '../store.js';
 import {
   GROUPS, LIMITS, groupOf, cleanField, recordTitle, spanWord, recordError, recordsIn, historyCheck, gapWord, monthWord, masked, copied,
 } from '../records.js';
-import { esc, onAction, openDialog, closeDialog, toast } from '../ui.js';
+import { esc, onAction, openDialog, toast } from '../ui.js';
 import { icon } from '../icons.js';
 import { withUndo } from '../undo.js';
 import { closeButton, wireClose, showError, wireDelete } from './money-bits.js';
@@ -192,17 +192,17 @@ function recordDialog(g, rec) {
     const notes = form.elements.notes.value.replace(/\r\n?/g, '\n').trim().slice(0, LIMITS.notes);
     const problem = recordError(g, notes && g.single ? { ...fields, notes } : fields, from, to);
     if (problem) return showError(form, problem);
-    await withUndo(async () => {
+    await withUndo(async (close) => {
       const base = rec || (g.single ? { id: await stableId('record', g.key) } : {});
       const saved = await save('life', { ...base, kind: 'record', group: g.key, fields, notes, from, to, deleted: false });
-      closeDialog();
+      close();
       return `${rec ? 'Saved' : 'Added'} ${recordTitle(saved)}`;
     });
   });
   wireDelete(d.querySelector('[data-role="delete"]'), async () => {
-    await withUndo(async () => {
+    await withUndo(async (close) => {
       await save('life', { ...rec, deleted: true });
-      closeDialog();
+      close();
       return g.single ? `Cleared ${g.title.toLowerCase()}` : `Deleted ${recordTitle(rec)}`;
     });
   });

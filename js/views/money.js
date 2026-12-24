@@ -7,7 +7,7 @@ import {
   KINDS, kindName, fmtMoney, fmtSigned, parseMoney, readCsv, findHeader, guessColumns, guessFromRows, csvItems,
   isOfx, readOfx, idTexts, planImport, csvBalance, dateSpan,
 } from '../money.js';
-import { esc, onAction, openDialog, closeDialog, toast, readFile, errorText, rerender } from '../ui.js';
+import { esc, onAction, openDialog, toast, readFile, errorText, rerender } from '../ui.js';
 import { icon } from '../icons.js';
 import { withUndo } from '../undo.js';
 import { todayKey, fmtShortDate, DAY_SHORT, weekday, diffDays } from '../dates.js';
@@ -220,17 +220,17 @@ function accountDialog(a) {
     } else {
       balance = null;
     }
-    await withUndo(async () => {
+    await withUndo(async (close) => {
       await save('accounts', { ...(a || { lastImportAt: null, fileKeys: [], csv: null }), name, kind: f.kind.value, balance });
-      closeDialog();
+      close();
       return a ? 'Account saved' : `Added ${name}`;
     });
   });
   wireDelete(d.querySelector('[data-role="delete"]'), async () => {
-    await withUndo(async () => {
+    await withUndo(async (close) => {
       await save('accounts', { ...a, deleted: true }, { quiet: true });
       await saveMany('transactions', txnsOf(a.id).map((t) => ({ ...t, deleted: true })));
-      closeDialog();
+      close();
       return `Deleted ${a.name}${n ? ` and ${plural(n, 'transaction')}` : ''}`;
     });
   });
@@ -318,7 +318,7 @@ function txnDialog(t) {
     const amount = Math.abs(cents) * (form.querySelector('input[name="dir"]:checked').value === 'in' ? 1 : -1);
     const categoryId = f.cat.value || null;
     const otherAccountId = categoryId === TRANSFER ? f.other.value || null : null;
-    await withUndo(async () => {
+    await withUndo(async (close) => {
       const saved = await save('transactions', {
         ...(t || { source: 'hand', categoryId: null, sortedBy: null, note: '' }),
         accountId: f.account.value,
@@ -336,18 +336,18 @@ function txnDialog(t) {
         if (follow) await save('transactions', follow);
         await sortAll();
       }
-      closeDialog();
+      close();
       return t ? 'Transaction saved' : 'Transaction added';
     });
   });
   wireDelete(d.querySelector('[data-role="delete"]'), async () => {
-    await withUndo(async () => {
+    await withUndo(async (close) => {
       const partner = t.pairId ? state.transactions.find((x) => x.id === t.pairId && !x.deleted) : null;
       const gone = [{ ...t, deleted: true }];
       if (partner?.source === 'auto') gone.push({ ...partner, deleted: true });
       else if (t.source === 'auto' && partner) gone.push({ ...partner, pairId: null, noPair: true });
       await saveMany('transactions', gone);
-      closeDialog();
+      close();
       return partner?.source === 'auto' ? `Transaction deleted, with its other side in ${account(partner.accountId)?.name || 'the other account'}` : 'Transaction deleted';
     });
   });
@@ -575,7 +575,7 @@ function importDialog(fileName, read) {
     button.disabled = true;
     button.textContent = 'Importing...';
     try {
-      await withUndo(async () => {
+      await withUndo(async (close) => {
         let acct = isNew ? null : account(f.account.value);
         if (isNew) acct = await save('accounts', { name, kind: f.newKind.value, balance: null, lastImportAt: null, fileKeys: [], csv: null }, { quiet: true });
         const ids = await Promise.all(idTexts(acct.id, r.items, read.source).map((x) => stableId('tx', x)));
@@ -600,7 +600,7 @@ function importDialog(fileName, read) {
           await saveMany('transactions', [...remove, ...update]);
           await sortAll();
         }
-        closeDialog();
+        close();
         if (!add.length) return `Nothing new for ${acct.name}: all ${plural(already, 'transaction')} were already there`;
         const newIds = new Set(add.map((t) => t.id));
         const sorted = state.transactions.filter((t) => newIds.has(t.id) && t.categoryId).length;

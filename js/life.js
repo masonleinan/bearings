@@ -1,5 +1,5 @@
-// Plans: who you are now and what you stand for, which your life plans come from. No screen
-// here (views/life.js draws it). Kept in one store, life, told apart by kind:
+// Who you are now and what you stand for, which your life plans come from. No screen here
+// (views/life.js and views/tree.js draw it). Kept in one store, life, told apart by kind:
 //   about      { section, text }               one per section in ABOUT, written in your words
 //   framework  a Magnetism piece: { layer, status, name, meaning, why, inLife, restsOn,
 //              conflictsWith, sourceIds, strainCats, retiredReason, retiredAt, retiredFrom,
@@ -8,7 +8,18 @@
 //              layerOf maps them, so their ids and the plans built on them stay as they are.
 //   plan       { horizon, title, done, period, parentId, frameworkIds, status, closedAt }
 //              horizon '5y' | '1y' | '1m'; period is the year it's reached by (5y), the year
-//              (1y) or the month (1m); status 'active' | 'done' | 'dropped'.
+//              (1y) or the month (1m), or 'later' for someday; status 'active' | 'done' | 'dropped'.
+//              Since Dec 2026 also:
+//              firstTime  { horizon, period } it was first made for. Older plans don't have it.
+//              moves      [{ from, to, at, why, by }], each later change of time: from and to like
+//                         firstTime, why 'late' (running late), 'choice' (on purpose) or 'change'
+//                         (something happened; by is that record's id)
+//              endedBy    { id, at } the change that ended it, if one did
+//              closedOn   { on, at } when it was really finished, as much as is known ('2026',
+//                         '2026-12' or a day), when that isn't the day it was marked (closedAt)
+//                         In both, at is the closedAt they go with; see closedOnOf in tree.js
+//              Kept free for later: hours (a week) and cost (cents), both optional.
+//   mark, change  the past, and things that happened; see tree.js, which draws the plans too
 //   test       { situation, decision, marks: { pieceId: 'fits' | 'strains' } }  a situation or
 //              choice weighed against Magnetism pieces, kept as a test case on each one marked
 //   record     personal records for forms; see records.js
@@ -125,6 +136,40 @@ export function cleanLinks(records, id, draft) {
 // piece back brings its links back. offered: the ids the editor showed.
 export const withHidden = (picked, had, offered) => [...new Set([...picked, ...(had || []).filter((x) => !offered.has(x))])];
 
+/* ---------- Where things come from ---------- */
+
+// Practices are listed with your plans, on Tasks & Planning; beliefs are on Magnetism, and so is every
+// open question, whatever its layer.
+export const isPractice = (r) => layerOf(r).key === 'practices';
+export const pieceHome = (r) => (isPractice(r) && statusOf(r) !== 'open' ? 'plans' : 'magnetism');
+
+// What something comes from, through the links it already has: the plans it serves, the practices it lives
+// out, and the beliefs behind it. A practice brings the beliefs it rests on, and a task those of its plans.
+export function originsOf(records, { pieceIds, planIds }) {
+  const pieces = new Map(livePieces(records).map((r) => [r.id, r]));
+  const wanted = new Set(planIds || []);
+  const plans = livePlans(records).filter((p) => wanted.has(p.id));
+  const practices = [];
+  const beliefs = [];
+  const seen = new Set();
+  const add = (id) => {
+    const r = pieces.get(id);
+    if (!r || seen.has(id)) return;
+    seen.add(id);
+    (isPractice(r) ? practices : beliefs).push(r);
+    if (isPractice(r)) [...(r.restsOn || []), ...(r.sourceIds || [])].forEach(add);
+  };
+  [...(pieceIds || []), ...plans.flatMap((p) => p.frameworkIds || [])].forEach(add);
+  return { plans, practices, beliefs };
+}
+
+// Pieces in play that pull against each other, marked on either one: [a, b], each pair once.
+export function conflictPairs(records) {
+  const list = activePieces(records).sort(oldestFirst);
+  const against = (a, b) => (a.conflictsWith || []).includes(b.id);
+  return list.flatMap((a, i) => list.slice(i + 1).filter((b) => against(a, b) || against(b, a)).map((b) => [a, b]));
+}
+
 /* ---------- Test cases and "Does this fit?" ---------- */
 
 export const VERDICTS = [
@@ -191,8 +236,11 @@ export function updatedWord(at, today) {
 
 /* ---------- Plans ---------- */
 
+// A long-term plan can be for any year, or for no year yet.
+export const LATER = 'later';
+
 export const HORIZONS = [
-  { key: '5y', title: '5 years', one: '5-year plan', hint: 'Where you want your life to be in about five years.' },
+  { key: '5y', title: 'Long term', one: 'Long-term plan', hint: 'Where you want your life to be in about five years, or any year further out.' },
   { key: '1y', title: '1 year', one: '1-year plan', hint: 'What this year has to get done to head that way.' },
   { key: '1m', title: '1 month', one: 'Monthly plan', hint: 'What this month has to get done for the year.' },
 ];
@@ -207,6 +255,7 @@ export const monthName = (m) => `${MONTH_NAMES[Number(m.slice(5, 7)) - 1]} ${m.s
 
 // How a plan's time is said: "By 2031", "2027", "January 2027".
 export function periodLabel(plan) {
+  if (plan.period === LATER) return 'Someday';
   if (plan.horizon === '5y') return `By ${plan.period}`;
   if (plan.horizon === '1y') return String(plan.period);
   return monthName(plan.period);
@@ -219,8 +268,8 @@ export function periodChoices(horizon, today) {
   const month = today.slice(0, 7);
   const late = today.slice(5, 7) === '12';
   if (horizon === '5y') {
-    const list = Array.from({ length: 10 }, (_, i) => String(year + i + 1));
-    return { list: list.map((v) => ({ value: v, label: `By ${v}` })), pick: String(year + 5) };
+    const list = Array.from({ length: 50 }, (_, i) => String(year + i + 1));
+    return { list: [...list.map((v) => ({ value: v, label: `By ${v}` })), { value: LATER, label: 'Someday' }], pick: String(year + 5) };
   }
   if (horizon === '1y') {
     const list = [String(year), String(year + 1)];
@@ -238,6 +287,7 @@ export function periodEnded(plan, today) {
 
 // The same plan carried on: next month or year after its own, but never before now.
 export function carriedPeriod(plan, today) {
+  if (plan.period === LATER) return LATER;
   if (plan.horizon === '1m') {
     const next = monthFrom(monthIndex(plan.period) + 1);
     return next < today.slice(0, 7) ? today.slice(0, 7) : next;
@@ -245,14 +295,42 @@ export function carriedPeriod(plan, today) {
   return String(Math.max(Number(plan.period) + 1, Number(today.slice(0, 4))));
 }
 
+/* ---------- A plan's time, and how it moved ---------- */
+
+export const planTime = (p) => ({ horizon: p.horizon, period: p.period });
+export const sameTime = (a, b) => a.horizon === b.horizon && a.period === b.period;
+
+// Sorts times in order: a month, then the rest of its year, then later years, then someday.
+export function timeKey(t) {
+  const period = String(t.period || '');
+  if (t.horizon === '1m' && /^\d{4}-\d{2}$/.test(period)) return period;
+  return /^\d{4}$/.test(period) ? `${period}-13` : '9999-99';
+}
+
+// The plan at a new time, with the move kept. why: 'late', 'choice' or 'change'; by: the change's id.
+export function withMove(plan, to, why, { now = Date.now(), by } = {}) {
+  const from = planTime(plan);
+  if (sameTime(from, to)) return plan;
+  if (timeKey(from) === timeKey(to)) return { ...plan, ...to }; // only its span changed, like 2027 to by 2027
+  return { ...plan, ...to, moves: [...(plan.moves || []), { from, to, at: now, why, ...(by ? { by } : {}) }] };
+}
+
+// "First planned for 2029. Moved twice: once running late and once on purpose." Empty when nothing is known.
+const times = (n) => (n === 1 ? 'once' : n === 2 ? 'twice' : `${n} times`);
+export function moveWords(plan) {
+  const moves = plan.moves || [];
+  if (!moves.length) return '';
+  const whys = [['late', 'running late'], ['choice', 'on purpose'], ['change', 'because something changed']]
+    .map(([k, words]) => ({ k, words, n: moves.filter((m) => m.why === k).length })).filter((w) => w.n);
+  let how = '';
+  if (whys[0]?.n === moves.length) how = `${whys[0].k === 'change' ? '' : ','} ${whys[0].words}${whys[0].k === 'late' && moves.length > 1 ? ' each time' : ''}`;
+  else if (whys.length) how = `: ${whys.map((w) => `${times(w.n)} ${w.words}`).join(', ').replace(/, ([^,]*)$/, ' and $1')}`;
+  return `${plan.firstTime ? `First planned for ${lowerSomeday(periodLabel(plan.firstTime))}. ` : ''}Moved ${times(moves.length)}${how}.`;
+}
+const lowerSomeday = (label) => label.replace(/^By /, '').replace(/^Someday$/, 'someday');
+
 export const livePlans = (records) => records.filter((r) => !r.deleted && r.kind === 'plan');
 export const activePlans = (records) => livePlans(records).filter((p) => (p.status || 'active') === 'active');
-
-// Plans of one time span, soonest first, then oldest made first.
-export function plansAt(records, horizon) {
-  return activePlans(records).filter((p) => p.horizon === horizon)
-    .sort((a, b) => String(a.period).localeCompare(String(b.period)) || (a.createdAt || 0) - (b.createdAt || 0));
-}
 
 export function planError(p) {
   if (!HORIZONS.some((h) => h.key === p.horizon)) return 'Pick how far ahead it is.';
